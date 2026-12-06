@@ -6,15 +6,17 @@
 
 <div class="farm-register" dir="rtl">
  <header class="farm-register-title">
-  <h1>سجل فواتير المزارع</h1>
-  <p>اختر المزرعة لعرض فواتيرها ومصروفاتها وأرباحها مستقلة.</p>
+  <h1>الفواتير</h1>
+  <p>فاتورة موحدة لكل المزارع · سجل مستقل حسب المزرعة</p>
+  <button class="btn primary" @onclick="NewInvoice" disabled="@busy">＋ فاتورة بيع جديدة</button>
  </header>
- <section class="farm-picker" aria-label="اختيار المزرعة">
-  @foreach(var farm in farms)
-  {
-   <button class="btn @(farm.Id==farmFilter?"primary":"")" disabled="@busy" @onclick="() => SelectFarm(farm.Id)">@farm.Name @(!farm.IsActive?" (غير نشطة)":"")</button>
-  }
- </section>
+ <div class="panel">
+  <label>تصفية سجل الفواتير حسب المزرعة</label>
+  <select class="form-control" @bind="farmFilter" @bind:after="LoadAsync" disabled="@busy">
+   <option value="0">اختر المزرعة لعرض سجلها</option>
+   @foreach(var farm in farms){<option value="@farm.Id">@farm.Name @(!farm.IsActive?" (غير نشطة)":"")</option>}
+  </select>
+ </div>
  @if(farms.Count==0){<p>أضف مزرعة أولًا من قسم المزارع.</p>}
  @if(farmFilter==0){<div class="empty-state">اختر مزرعة لفتح سجل فواتيرها.</div>}
  else
@@ -26,7 +28,7 @@
     <button class="btn" @onclick="LoadAsync" disabled="@busy">عرض</button>
    </div>
    <div class="actions">
-    <button class="btn primary" @onclick="NewInvoice" disabled="@(busy || SelectedFarm?.IsActive!=true)">＋ فاتورة لهذه المزرعة</button>
+    
     <button class="btn" @onclick="PrintFarmAsync" disabled="@busy">طباعة جميع فواتير المزرعة</button>
     <button class="btn" @onclick="OpenReports" disabled="@busy">تقارير المزرعة</button>
    </div>
@@ -102,7 +104,7 @@
  }
  private void ClearRows(){rows=[];loaded=false;message=null;}
  private async Task SelectFarm(long id){farmFilter=id;await LoadAsync();}
- private void NewInvoice()=>Nav.NavigateTo($"/invoice/new?farm={farmFilter}");
+ private void NewInvoice()=>Nav.NavigateTo("/invoice/new");
  private void EditInvoice(long id)=>Nav.NavigateTo($"/invoice/{id}?farm={farmFilter}");
  private void OpenReports()=>Nav.NavigateTo($"/reports?farm={farmFilter}");
  private bool ValidYear=>year>=1900 && year<=9998;
