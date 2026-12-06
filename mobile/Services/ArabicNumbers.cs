@@ -1,0 +1,59 @@
+using System.Globalization;
+namespace QatFarm.Mobile.Services;
+
+public static class ArabicNumbers
+{
+    private static readonly string[] Units = ["","واحد","اثنان","ثلاثة","أربعة","خمسة","ستة","سبعة","ثمانية","تسعة"];
+    private static readonly string[] Teens = ["عشرة","أحد عشر","اثنا عشر","ثلاثة عشر","أربعة عشر","خمسة عشر","ستة عشر","سبعة عشر","ثمانية عشر","تسعة عشر"];
+    private static readonly string[] Tens = ["","","عشرون","ثلاثون","أربعون","خمسون","ستون","سبعون","ثمانون","تسعون"];
+    private static readonly string[] Hundreds = ["","مائة","مائتان","ثلاثمائة","أربعمائة","خمسمائة","ستمائة","سبعمائة","ثمانمائة","تسعمائة"];
+    private static readonly string[] Singular = ["","ألف","مليون","مليار","تريليون","كوادريليون","كوينتليون","سكستليون","سبتيليون","أوكتيليون"];
+    private static readonly string[] Dual = ["","ألفان","مليونان","ملياران","تريليونان","كوادريليونان","كوينتليونان","سكستليونان","سبتيليونان","أوكتيليونان"];
+    private static readonly string[] Plural = ["","آلاف","ملايين","مليارات","تريليونات","كوادريليونات","كوينتليونات","سكستليونات","سبتيليونات","أوكتيليونات"];
+    private static string Group(int n)
+    {
+        var parts = new List<string>();
+        if (n >= 100) parts.Add(Hundreds[n/100]);
+        n %= 100;
+        if (n >= 10 && n < 20) parts.Add(Teens[n-10]);
+        else
+        {
+            if (n%10 != 0) parts.Add(Units[n%10]);
+            if (n>=20) parts.Add(Tens[n/10]);
+        }
+        return string.Join(" و",parts);
+    }
+    private static string Integer(decimal n)
+    {
+        if(n==0) return "صفر";
+        var groups=new List<string>();
+        for(int scale=0;n>0;scale++)
+        {
+            int g=(int)(n%1000m);
+            n=decimal.Truncate(n/1000m);
+            if(g==0) continue;
+            string part=scale==0?Group(g):g==1?Singular[scale]:g==2?Dual[scale]:
+                Group(g)+" "+(g>=3 && g<=10?Plural[scale]:Singular[scale]);
+            groups.Insert(0,part);
+        }
+        return string.Join(" و",groups);
+    }
+    public static string Words(decimal value)
+    {
+        value=decimal.Round(value,2,MidpointRounding.AwayFromZero);
+        string sign=value<0?"سالب ":"";
+        value=Math.Abs(value);
+        decimal whole=decimal.Truncate(value);
+        int fraction=(int)((value-whole)*100m);
+        return sign+Integer(whole)+(fraction==0?"":" و"+Integer(fraction)+" من مائة");
+    }
+    public static string MoneyWords(decimal value) => Words(value)+" (ريال يمني)";
+    public static string Money(decimal value) => value.ToString("N2",CultureInfo.InvariantCulture)+" — "+MoneyWords(value);
+    public static string Count(decimal value) => value.ToString("0.##",CultureInfo.InvariantCulture)+" — "+Words(value);
+    public static string Percent(decimal value) => value.ToString("0.##",CultureInfo.InvariantCulture)+"% — "+Words(value)+" بالمائة";
+    public static decimal ZakatBase(decimal gross,decimal expenses,bool afterExpenses) =>
+        Math.Max(0m,afterExpenses?gross-expenses:gross);
+    public static decimal Zakat(decimal gross,decimal expenses,decimal percent,bool afterExpenses) =>
+        Math.Round(ZakatBase(gross,expenses,afterExpenses)*percent/100m,2);
+    public static string BasisLabel(bool afterExpenses) => afterExpenses?"بعد خصم مصروفات الفاتورة":"قبل خصم المصروفات (إجمالي البيع)";
+}
