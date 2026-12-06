@@ -4,7 +4,8 @@ on:
   pull_request:
     paths:
       - 'mobile/**'
-      - 'tests/test_ledger.py'
+      - 'tests/**'
+      - 'scripts/**'
       - 'QatFarmMobile_Source_1.2.1_FIXED.zip'
       - '.github/workflows/accounting-apk.yml'
   workflow_dispatch:
@@ -27,6 +28,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Test Arabic numbers and zakat bases
+        run: dotnet run --project tests/ArabicNumbers/ArabicNumbers.csproj
       - name: Install .NET Android workload
         run: dotnet workload install maui-android --skip-manifest-update
       - name: Prepare mobile source
@@ -34,6 +37,7 @@ jobs:
           unzip -q QatFarmMobile_Source_1.2.1_FIXED.zip '*/QatFarm.Mobile/*' -d source
           app=$(dirname "$(find source -name QatFarm.Mobile.csproj -print -quit)")
           cp -r mobile/. "$app/"
+          python3 scripts/upgrade_invoice_1_5.py "$app"
           echo "project=$app/QatFarm.Mobile.csproj" >> "$GITHUB_ENV"
       - name: Install Android SDK dependencies
         run: dotnet build "$project" -t:InstallAndroidDependencies -p:AcceptAndroidSDKLicenses=True
@@ -41,7 +45,7 @@ jobs:
         run: |
           dotnet publish "$project" -c Release -o publish \
             -p:ApplicationId=com.qatfarm.mobile.accountingpreview \
-            -p:ApplicationDisplayVersion=1.4.0 -p:ApplicationVersion=13 \
+            -p:ApplicationDisplayVersion=1.5.0 -p:ApplicationVersion=14 \
             -p:AndroidPackageFormats=apk -p:AndroidKeyStore=false
       - name: Verify APK signature and package
         run: |
@@ -52,10 +56,10 @@ jobs:
           "$buildtools/aapt" dump badging "$apk" > manifest-info.txt
           grep -F "package: name='com.qatfarm.mobile.accountingpreview'" manifest-info.txt
           mkdir -p verified
-          cp "$apk" verified/QatFarm-Accounting-1.4.0.apk
+          cp "$apk" verified/QatFarm-Accounting-1.5.0.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: QatFarm-Accounting-1.4.0
+          name: QatFarm-Accounting-1.5.0
           path: verified/*.apk
           if-no-files-found: error
 
@@ -67,7 +71,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: QatFarm-Accounting-1.4.0
+          name: QatFarm-Accounting-1.5.0
           path: verified
       - name: Enable emulator acceleration
         run: |
