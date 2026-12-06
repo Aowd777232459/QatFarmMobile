@@ -1,0 +1,118 @@
+@page "/accounting"
+@inject QatFarm.Mobile.Data.MobileDb Database
+@inject AppSession Session
+
+<h1>المحاسبة العامة</h1>
+@if (!Session.CanRecordPayments)
+{
+    <p>هذه الصفحة للمدير والمحاسب.</p>
+}
+else
+{
+    <div class="card">
+        <label>من <input type="date" @bind="start" /></label>
+        <label>إلى <input type="date" @bind="end" /></label>
+        <button class="btn" @onclick="Load">عرض الفترة</button>
+    </div>
+    @if (error.Length > 0) { <p class="alert danger" role="alert">@error</p> }
+    @if (loaded)
+    {
+        <h2>ميزان المراجعة</h2>
+        <p>@from.ToShortDateString() – @until.ToShortDateString() · ريال يمني</p>
+        <div style="overflow-x:auto"><table>
+            <thead><tr><th>الحساب</th><th>افتتاحي (+ مدين)</th><th>حركة مدين</th><th>حركة دائن</th><th>ختامي مدين</th><th>ختامي دائن</th></tr></thead>
+            <tbody>
+            @foreach (var row in balances)
+            {
+                <tr><td>@row.Code · @Ledger.Accounts[row.Code]</td><td>@Money(row.Open)</td><td>@Money(row.Dr)</td><td>@Money(row.Cr)</td><td>@Money(row.EndDr)</td><td>@Money(row.EndCr)</td></tr>
+            }
+            </tbody>
+            <tfoot><tr><th>الإجمالي</th><td>@Money(balances.Sum(x=>x.Open))</td><td>@Money(balances.Sum(x=>x.Dr))</td><td>@Money(balances.Sum(x=>x.Cr))</td><td>@Money(balances.Sum(x=>x.EndDr))</td><td>@Money(balances.Sum(x=>x.EndCr))</td></tr></tfoot>
+        </table></div>
+        <h2>نتيجة الفترة</h2>
+        <p>الإيرادات @Money(Revenue) · المصروفات @Money(Costs) · صافي الربح أو الخسارة @Money(Revenue-Costs)</p>
+        <h2>اليومية وكشف الحساب</h2>
+        <label>الحساب <select @bind="selected"><option value="">جميع الحسابات</option>@foreach(var a in Ledger.Accounts){<option value="@a.Key">@a.Value</option>}</select></label>
+        @foreach(var p in period.Where(p=>selected=="" || p.Debit==selected || p.Credit==selected))
+        {
+            <article class="data-card"><div><small>@(new DateTime(p.Day).ToString("yyyy-MM-dd"))</small>
+            <strong>@p.Memo · @Money(p.Cents)</strong>
+            <div>مدين @Ledger.Accounts[p.Debit] / دائن @Ledger.Accounts[p.Credit]</div></div></article>
+        }
+        @if(period.Count==0){<p>لا توجد حركات خلال الفترة.</p>}
+    }
+    <h2>سند قيد يدوي</h2>
+    <div class="card">
+        <label>التاريخ <input type="date" @bind="day" /></label>
+        <label>مدين <select @bind="debit">@foreach(var code in Ledger.ManualAccounts){<option value="@(code)">@Ledger.Accounts[code]</option>}</select></label>
+        <label>دائن <select @bind="credit">@foreach(var code in Ledger.ManualAccounts){<option value="@(code)">@Ledger.Accounts[code]</option>}</select></label>
+        <label>المبلغ <input type="number" step="0.01" min="0.01" @bind="amount" /></label>
+        <label>البيان <input maxlength="200" @bind="memo" /></label>
+        <button class="btn primary" disabled="@saving" @onclick="Save">ترحيل السند</button>
+        @if(notice.Length>0){<p role="status">@notice</p>}
+    </div>
+}
+
+@code {
+    private DateTime start = new(DateTime.Today.Year, 1, 1), end = DateTime.Today, day = DateTime.Today, from, until;
+    private string debit="101", credit="301", memo="", selected="", error="", notice="";
+    private decimal amount;
+    private bool saving, loaded;
+    private List<Posting> period=[];
+    private List<Balance> balances=[];
+    private sealed record Balance(string Code, long Open, long Dr, long Cr)
+    {
+        public long EndDr => Math.Max(0, Open+Dr-Cr);
+        public long EndCr => Math.Max(0, Cr-Open-Dr);
+    }
+
+    private long Revenue => balances.Where(x=>x.Code.StartsWith("4")).Sum(x=>x.Cr-x.Dr);
+    private long Costs => balances.Where(x=>x.Code.StartsWith("5")).Sum(x=>x.Dr-x.Cr);
+    private static string Money(long cents) => (cents/100m).ToString("N2");
+    protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments) await Load();}
+
+    private async Task Load()
+    {
+        loaded=false;
+        error="";
+        if(!Session.CanRecordPayments) return;
+        if(end<start){error="تاريخ النهاية يسبق البداية.";return;}
+        try
+        {
+            from=start.Date; until=end.Date;
+            var db=await Database.GetAsync();
+            await db.CreateTableAsync<LedgerVoucher>();
+            var all=await db.QueryAsync<Posting>(Ledger.JournalSql, until.AddDays(1).Ticks);
+            period=all.Where(x=>x.Day>=from.Ticks).ToList();
+            balances=Ledger.Accounts.Keys.Select(code=>{
+                var opening=all.Where(x=>x.Day<from.Ticks).Sum(x=>(x.Debit==code?x.Cents:0)-(x.Credit==code?x.Cents:0));
+                return new Balance(code,opening,period.Where(x=>x.Debit==code).Sum(x=>x.Cents),period.Where(x=>x.Credit==code).Sum(x=>x.Cents));
+            }).ToList();
+            loaded=true;
+        }
+        catch(Exception ex){error="تعذر عرض الدفتر. "+ex.Message;}
+    }
+
+    private async Task Save()
+    {
+        if(saving || !Session.CanRecordPayments) return;
+        error=""; notice="";
+        if(!Ledger.ManualAccounts.Contains(debit) || !Ledger.ManualAccounts.Contains(credit) || debit==credit ||
+           amount<=0 || decimal.Round(amount,2)!=amount || amount>long.MaxValue/100m || string.IsNullOrWhiteSpace(memo))
+        {error="اختر حسابين مختلفين وأدخل بيانًا ومبلغًا موجبًا بمنزلتين عشريتين كحد أقصى.";return;}
+        saving=true;
+        try
+        {
+            var id=Guid.NewGuid().ToString("N");
+            var voucher=new LedgerVoucher { Id=id, Day=day.Date.Ticks, Debit=debit, Credit=credit,
+                Cents=(long)(amount*100), Memo=memo.Trim(), UserId=Session.CurrentUser!.Id };
+            var db=await Database.GetAsync();
+            await db.CreateTableAsync<LedgerVoucher>();
+            await db.InsertAsync(voucher);
+            amount=0; memo=""; notice="تم ترحيل السند رقم "+id;
+            await Load();
+        }
+        catch(Exception ex){error="تعذر ترحيل السند. "+ex.Message;}
+        finally{saving=false;}
+    }
+}
