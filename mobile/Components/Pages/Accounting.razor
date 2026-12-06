@@ -2,21 +2,43 @@
 @inject QatFarm.Mobile.Data.MobileDb Database
 @inject AppSession Session
 
-<h1>المحاسبة العامة</h1>
+<div class="pro-accounting" dir="rtl">
+<header class="pro-hero"><small>إدارة المزارع · النظام المالي</small><h1>المحاسبة العامة</h1><p>مركز التقارير المالية والقيود وكشوف الحسابات</p></header>
 @if (!Session.CanRecordPayments)
 {
     <p>هذه الصفحة للمدير والمحاسب.</p>
 }
 else
 {
-    <div class="card">
+    <div class="card pro-filters">
         <label>من <input type="date" @bind="start" /></label>
         <label>إلى <input type="date" @bind="end" /></label>
-        <button class="btn" @onclick="Load">عرض الفترة</button>
+        <button class="btn primary" disabled="@loading" @onclick="Load">@(loading ? "جارٍ التحميل" : "عرض الفترة")</button>
     </div>
     @if (error.Length > 0) { <p class="alert danger" role="alert">@error</p> }
     @if (loaded)
     {
+        <section class="pro-kpis" aria-label="ملخص مالي">
+            <div class="pro-tile"><small>إيرادات الفترة</small><strong>@Money(Revenue)</strong><small>ريال يمني</small></div>
+            <div class="pro-tile"><small>مصروفات الفترة</small><strong>@Money(Costs)</strong><small>ريال يمني</small></div>
+            <div class="pro-tile"><small>صافي نتيجة الفترة</small><strong class="@(Revenue-Costs<0?"pro-negative":"pro-positive")">@Money(Revenue-Costs)</strong><small>ريال يمني</small></div>
+            <div class="pro-tile"><small>الصندوق والبنك · آخر الفترة</small><strong>@Money(Net("101")+Net("102"))</strong><small>ريال يمني</small></div>
+            <div class="pro-tile"><small>صافي ذمم العملاء</small><strong>@Money(Net("110"))</strong><small>ريال يمني</small></div>
+            <div class="pro-tile"><small>صافي ذمم الدائنين</small><strong>@Money(-Net("201"))</strong><small>ريال يمني</small></div>
+        </section>
+        <section class="pro-panel">
+            <h2>المركز المالي · أرصدة دفترية</h2>
+            <p>حتى @until.ToString("yyyy-MM-dd") · يشمل نتائج الفترات السابقة، ولا يشمل أصولاً غير مسجلة في الدفتر.</p>
+            <div class="pro-kpis">
+                <div class="pro-tile"><small>الأصول (صافي الحسابات)</small><strong>@Money(Assets)</strong></div>
+                <div class="pro-tile"><small>الالتزامات (صافي الحسابات)</small><strong>@Money(Liabilities)</strong></div>
+                <div class="pro-tile"><small>حقوق الملكية والنتائج المتراكمة</small><strong>@Money(Equity)</strong></div>
+            </div>
+            <p role="status" class="@(Assets==Liabilities+Equity?"pro-positive":"pro-negative")">@(Assets==Liabilities+Equity?"المعادلة المحاسبية متوازنة":"تنبيه: يوجد فرق في المعادلة المحاسبية")</p>
+            <div class="pro-detail"><span>مقبوضات غير مفصلة</span><strong>@Money(Net("103"))</strong></div>
+            <div class="pro-detail"><span>زكاة مستحقة</span><strong>@Money(-Net("202"))</strong></div>
+            <div class="pro-detail"><span>النتائج المتراكمة</span><strong>@Money(AccumulatedResult)</strong></div>
+        </section>
         <h2>ميزان المراجعة</h2>
         <p>@from.ToShortDateString() – @until.ToShortDateString() · ريال يمني</p>
         <div style="overflow-x:auto"><table>
@@ -31,15 +53,26 @@ else
         </table></div>
         <h2>نتيجة الفترة</h2>
         <p>الإيرادات @Money(Revenue) · المصروفات @Money(Costs) · صافي الربح أو الخسارة @Money(Revenue-Costs)</p>
+        <section class="pro-panel">
         <h2>اليومية وكشف الحساب</h2>
-        <label>الحساب <select @bind="selected"><option value="">جميع الحسابات</option>@foreach(var a in Ledger.Accounts){<option value="@a.Key">@a.Value</option>}</select></label>
-        @foreach(var p in period.Where(p=>selected=="" || p.Debit==selected || p.Credit==selected))
+        <div class="pro-filters">
+            <label>الحساب <select @bind="selected"><option value="">جميع الحسابات</option>@foreach(var a in Ledger.Accounts){<option value="@a.Key">@a.Key · @a.Value</option>}</select></label>
+            <label>بحث في البيان <input placeholder="رقم الفاتورة أو البيان" @bind="search" @bind:event="oninput" /></label>
+        </div>
+        @if(selected!="")
         {
-            <article class="data-card"><div><small>@(new DateTime(p.Day).ToString("yyyy-MM-dd"))</small>
-            <strong>@p.Memo · @Money(p.Cents)</strong>
-            <div>مدين @Ledger.Accounts[p.Debit] / دائن @Ledger.Accounts[p.Credit]</div></div></article>
+            <div class="pro-detail"><span>الرصيد الافتتاحي (+ مدين / − دائن)</span><strong>@Money(balances.First(x=>x.Code==selected).Open)</strong></div>
+            <div class="pro-detail"><span>الرصيد الختامي (+ مدين / − دائن)</span><strong>@Money(Net(selected))</strong></div>
         }
-        @if(period.Count==0){<p>لا توجد حركات خلال الفترة.</p>}
+        @{ var entries=Statement().Where(x=>string.IsNullOrWhiteSpace(search) || x.Entry.Memo.Contains(search.Trim(),StringComparison.OrdinalIgnoreCase)).ToList(); }
+        <p>عدد الحركات المعروضة: @entries.Count</p>
+        @foreach(var row in entries)
+        {
+            var p=row.Entry;
+            <article class="pro-entry"><div><small>@(new DateTime(p.Day).ToString("yyyy-MM-dd"))</small><strong>@p.Memo</strong><small>مدين @Ledger.Accounts[p.Debit] / دائن @Ledger.Accounts[p.Credit]</small></div><div><strong>@Money(p.Cents)</strong>@if(selected!=""){<small>الرصيد: @Money(row.Running)</small>}</div></article>
+        }
+        @if(entries.Count==0){<p>لا توجد حركات مطابقة.</p>}
+        </section>
     }
     <h2>سند قيد يدوي</h2>
     <div class="card">
@@ -53,11 +86,13 @@ else
     </div>
 }
 
+</div>
+
 @code {
     private DateTime start = new(DateTime.Today.Year, 1, 1), end = DateTime.Today, day = DateTime.Today, from, until;
-    private string debit="101", credit="301", memo="", selected="", error="", notice="";
+    private string debit="101", credit="301", memo="", selected="", error="", notice="", search="";
     private decimal amount;
-    private bool saving, loaded;
+    private bool saving, loaded, loading;
     private List<Posting> period=[];
     private List<Balance> balances=[];
     private sealed record Balance(string Code, long Open, long Dr, long Cr)
@@ -68,15 +103,33 @@ else
 
     private long Revenue => balances.Where(x=>x.Code.StartsWith("4")).Sum(x=>x.Cr-x.Dr);
     private long Costs => balances.Where(x=>x.Code.StartsWith("5")).Sum(x=>x.Dr-x.Cr);
+    private long Net(string code) => balances.First(x=>x.Code==code).EndDr-balances.First(x=>x.Code==code).EndCr;
+    private long Assets => balances.Where(x=>x.Code.StartsWith("1")).Sum(x=>x.EndDr-x.EndCr);
+    private long Liabilities => balances.Where(x=>x.Code.StartsWith("2")).Sum(x=>x.EndCr-x.EndDr);
+    private long AccumulatedResult => balances.Where(x=>x.Code.StartsWith("4")||x.Code.StartsWith("5")).Sum(x=>x.EndCr-x.EndDr);
+    private long Equity => balances.Where(x=>x.Code.StartsWith("3")).Sum(x=>x.EndCr-x.EndDr)+AccumulatedResult;
+    private sealed record StatementRow(Posting Entry,long Running);
+    private IEnumerable<StatementRow> Statement()
+    {
+        long running=selected==""?0:balances.First(x=>x.Code==selected).Open;
+        foreach(var p in period)
+        {
+            if(selected!="" && p.Debit!=selected && p.Credit!=selected) continue;
+            if(selected!="") running+=(p.Debit==selected?p.Cents:0)-(p.Credit==selected?p.Cents:0);
+            yield return new StatementRow(p,running);
+        }
+    }
     private static string Money(long cents) => (cents/100m).ToString("N2");
     protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments) await Load();}
 
     private async Task Load()
     {
+        if(loading) return;
         loaded=false;
         error="";
         if(!Session.CanRecordPayments) return;
         if(end<start){error="تاريخ النهاية يسبق البداية.";return;}
+        loading=true;
         try
         {
             from=start.Date; until=end.Date;
@@ -90,15 +143,16 @@ else
             }).ToList();
             loaded=true;
         }
-        catch(Exception ex){error="تعذر عرض الدفتر. "+ex.Message;}
+        catch(Exception){error="تعذر عرض الدفتر. تحقق من قاعدة البيانات وحاول مجددًا.";}
+        finally{loading=false;}
     }
 
     private async Task Save()
     {
-        if(saving || !Session.CanRecordPayments) return;
+        if(saving || loading || !Session.CanRecordPayments) return;
         error=""; notice="";
         if(!Ledger.ManualAccounts.Contains(debit) || !Ledger.ManualAccounts.Contains(credit) || debit==credit ||
-           amount<=0 || decimal.Round(amount,2)!=amount || amount>long.MaxValue/100m || string.IsNullOrWhiteSpace(memo))
+           amount<=0 || decimal.Round(amount,2)!=amount || amount>long.MaxValue/100m || string.IsNullOrWhiteSpace(memo) || memo.Trim().Length>200)
         {error="اختر حسابين مختلفين وأدخل بيانًا ومبلغًا موجبًا بمنزلتين عشريتين كحد أقصى.";return;}
         saving=true;
         try
@@ -112,7 +166,7 @@ else
             amount=0; memo=""; notice="تم ترحيل السند رقم "+id;
             await Load();
         }
-        catch(Exception ex){error="تعذر ترحيل السند. "+ex.Message;}
+        catch(Exception){error="تعذر ترحيل السند. تحقق من حالة قاعدة البيانات قبل إعادة المحاولة.";}
         finally{saving=false;}
     }
 }
