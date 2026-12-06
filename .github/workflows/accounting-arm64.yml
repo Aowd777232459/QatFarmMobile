@@ -1,0 +1,80 @@
+name: Build and test ARM64 farm accounting
+
+on:
+  push:
+    branches: [build/accounting-1.4-arm64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test accounting journal
+        run: python3 tests/test_ledger.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install .NET Android workload
+        run: dotnet workload install maui-android --skip-manifest-update
+      - name: Prepare mobile source
+        run: |
+          unzip -q QatFarmMobile_Source_1.2.1_FIXED.zip '*/QatFarm.Mobile/*' -d source
+          app=$(dirname "$(find source -name QatFarm.Mobile.csproj -print -quit)")
+          cp -r mobile/. "$app/"
+          echo "project=$app/QatFarm.Mobile.csproj" >> "$GITHUB_ENV"
+      - name: Install Android SDK dependencies
+        run: dotnet build "$project" -t:InstallAndroidDependencies -p:AcceptAndroidSDKLicenses=True
+      - name: Publish standalone accounting preview
+        run: |
+          dotnet publish "$project" -c Release -o publish -r android-arm64 -p:RuntimeIdentifiers=android-arm64 \
+            -p:ApplicationId=com.qatfarm.mobile.accountingarm64 \
+            -p:ApplicationDisplayVersion=1.4.0 -p:ApplicationVersion=13 \
+            -p:AndroidPackageFormats=apk -p:AndroidKeyStore=false
+      - name: Verify APK signature and package
+        run: |
+          apk=$(find publish -name '*-Signed.apk' -print -quit)
+          test -n "$apk"
+          buildtools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1 | xargs dirname)
+          "$buildtools/apksigner" verify "$apk"
+          "$buildtools/aapt" dump badging "$apk" > manifest-info.txt
+          grep -F "package: name='com.qatfarm.mobile.accountingarm64'" manifest-info.txt
+          grep -Fx "native-code: 'arm64-v8a'" manifest-info.txt
+          mkdir -p verified
+          cp "$apk" verified/QatFarm-Accounting-1.4.0-ARM64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QatFarm-Accounting-1.4.0-ARM64
+          path: verified/*.apk
+          if-no-files-found: error
+
+  smoke:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: QatFarm-Accounting-1.4.0-ARM64
+          path: verified
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install ARM64 APK and open its trial balance on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: python3 tests/android_arm64_smoke.py
