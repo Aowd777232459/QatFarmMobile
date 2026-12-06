@@ -47,25 +47,44 @@ jobs:
           echo "project=$app/QatFarm.Mobile.csproj" >> "$GITHUB_ENV"
       - name: Install Android SDK dependencies
         run: dotnet build "$project" -t:InstallAndroidDependencies -p:AcceptAndroidSDKLicenses=True
-      - name: Publish standalone accounting preview
+      - name: Publish lightweight ARM64 phone APK
         run: |
-          dotnet publish "$project" -c Release -o publish \
+          dotnet publish "$project" -c Release -o publish-arm64 \
+            -p:RuntimeIdentifiers=android-arm64 -p:RuntimeIdentifier=android-arm64 \
             -p:ApplicationId=com.qatfarm.mobile.accountingpreview \
-            -p:ApplicationDisplayVersion=1.7.0 -p:ApplicationVersion=16 \
+            -p:ApplicationDisplayVersion=1.7.1 -p:ApplicationVersion=17 \
             -p:AndroidPackageFormats=apk -p:AndroidKeyStore=false
-      - name: Verify APK signature and package
+      - name: Verify lightweight ARM64 package and signature
         run: |
-          apk=$(find publish -name '*-Signed.apk' -print -quit)
+          apk=$(find publish-arm64 -name '*-Signed.apk' -print -quit)
           test -n "$apk"
           buildtools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1 | xargs dirname)
           "$buildtools/apksigner" verify "$apk"
           "$buildtools/aapt" dump badging "$apk" > manifest-info.txt
           grep -F "package: name='com.qatfarm.mobile.accountingpreview'" manifest-info.txt
-          mkdir -p verified
-          cp "$apk" verified/QatFarm-Accounting-1.7.0.apk
+          python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); abis={n.split("/")[1] for n in z.namelist() if n.startswith("lib/") and n.endswith(".so")}; print("Native ABIs:",abis); assert abis=={"arm64-v8a"},abis' "$apk"
+          mkdir -p phone
+          cp "$apk" phone/QatFarm-S22-ARM64-1.7.1.apk
+          ls -lh phone/*.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: QatFarm-Accounting-1.7.0
+          name: QatFarm-S22-ARM64-1.7.1
+          path: phone/*.apk
+          if-no-files-found: error
+      - name: Publish separate emulator-only verification package
+        run: |
+          dotnet publish "$project" -c Release -o publish-test \
+            -p:RuntimeIdentifiers=android-x64 -p:RuntimeIdentifier=android-x64 \
+            -p:ApplicationId=com.qatfarm.mobile.accountingpreview \
+            -p:ApplicationDisplayVersion=1.7.1 -p:ApplicationVersion=17 \
+            -p:AndroidPackageFormats=apk -p:AndroidKeyStore=false
+          apk=$(find publish-test -name '*-Signed.apk' -print -quit)
+          test -n "$apk"
+          mkdir -p verified
+          cp "$apk" verified/QatFarm-Emulator-Test.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QatFarm-Emulator-Test-1.7.1
           path: verified/*.apk
           if-no-files-found: error
 
@@ -77,7 +96,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: QatFarm-Accounting-1.7.0
+          name: QatFarm-Emulator-Test-1.7.1
           path: verified
       - name: Enable emulator acceleration
         run: |
