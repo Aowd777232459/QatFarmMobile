@@ -1,0 +1,144 @@
+@page "/invoice/new"
+@page "/invoice/{Id:long}"
+@inject QatFarmService Service
+@inject NavigationManager Nav
+@inject MobilePdfService Pdf
+<div class="invoice-pro" dir="rtl">
+<header class="ip-hero">
+ <small>QATFARM · إدارة المزارع</small>
+ <h1>@(Id==0?"فاتورة بيع جديدة":"تعديل فاتورة البيع")</h1>
+ <p>@(Id==0?"مسودة جديدة":model.InvoiceNumber)</p>
+</header>
+@if(!loaded){<p>جارٍ تحميل البيانات...</p>}
+else
+{
+ <EditForm Model="model" OnValidSubmit="SaveAsync">
+  <section class="ip-panel">
+   <div class="ip-heading"><span>01</span><h2>المزرعة وبيانات البيع</h2></div>
+   <label>المزرعة <InputSelect class="form-control" @bind-Value="model.FarmId" disabled="@(Id!=0 || saving)">
+    <option value="0">اختر المزرعة</option>
+    @foreach(var f in farms.Where(f=>f.IsActive || f.Id==model.FarmId)){<option value="@f.Id">@f.Name</option>}
+   </InputSelect></label>
+   @if(farms.Count==0){<p>أضف المزارع من قسم إدارة المزارع.</p><button type="button" class="btn" @onclick="OpenFarms">إدارة المزارع</button>}
+   @if(model.FarmId>0)
+   {
+    <div class="ip-grid">
+     <label>تاريخ البيع<InputDate class="form-control" @bind-Value="model.InvoiceDate"/></label>
+     <label>تاريخ الاستحقاق<InputDate class="form-control" @bind-Value="model.PaymentDueDate"/></label>
+     <label>حساب العميل<InputSelect class="form-control" @bind-Value="model.CustomerId"><option value="">بدون حساب عميل</option>@foreach(var c in customers){<option value="@c.Id">@c.Name</option>}</InputSelect></label>
+     <label>اسم المشتري<InputText class="form-control" @bind-Value="model.BuyerName"/></label>
+     <label>هاتف المشتري<InputText class="form-control" @bind-Value="model.BuyerPhone"/></label>
+    </div>
+   }
+  </section>
+  @if(model.FarmId>0)
+  {
+   <section class="ip-panel">
+    <div class="ip-heading"><span>02</span><h2>عمليات البيع</h2></div>
+    <p class="ip-muted">أضف كل عملية بيع في بطاقة مستقلة. العدد: @ArabicNumbers.Count(model.Items.Count)</p>
+    @foreach(var item in model.Items)
+    {
+     <div class="ip-line" @key="item">
+      <div class="ip-line-head"><strong>عملية بيع @ArabicNumbers.Count(model.Items.IndexOf(item)+1)</strong><button type="button" class="btn small danger" disabled="@(saving || model.Items.Count<=1)" @onclick="()=>model.Items.Remove(item)">حذف</button></div>
+      <label>الصنف<InputSelect class="form-control" @bind-Value="item.QatTypeId"><option value="0">اختر الصنف</option>@foreach(var q in qatTypes){<option value="@q.Id">@q.Name</option>}</InputSelect></label>
+      <div class="ip-grid">
+       <label>الكمية<input class="form-control" type="number" min="1" step="1" @bind="item.Quantity" @bind:event="oninput"/><small>@ArabicNumbers.Words(item.Quantity)</small></label>
+       <label>سعر الوحدة (ريال)<input class="form-control" type="number" min="0.01" step="0.01" @bind="item.UnitPrice" @bind:event="oninput"/><small>@ArabicNumbers.MoneyWords(item.UnitPrice)</small></label>
+      </div>
+      <div class="ip-subtotal"><small>إجمالي البند</small><strong>@item.Total.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(item.Total)</small></div>
+     </div>
+    }
+    <button type="button" class="btn ip-add" disabled="@saving" @onclick="()=>model.Items.Add(new())">＋ إضافة عملية بيع أخرى</button>
+    <div class="ip-subtotal"><small>إجمالي المبيعات</small><strong>@model.GrossAmount.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(model.GrossAmount)</small></div>
+   </section>
+   <section class="ip-panel">
+    <div class="ip-heading"><span>03</span><h2>مصروفات الفاتورة</h2></div>
+    <p class="ip-muted">أضف المصروفات المدفوعة الخاصة بهذه الفاتورة فقط؛ لا تكرر مصروفات التربية المسجلة مسبقًا.</p>
+    <div class="ip-quick">
+     @foreach(var type in expenseTypes.Where(x=>QuickNames.Contains(x.Name)))
+     {<button type="button" class="btn" disabled="@saving" @onclick="()=>AddExpense(type.Id)">＋ @type.Name</button>}
+    </div>
+    @foreach(var expense in model.Expenses)
+    {
+     <div class="ip-line" @key="expense">
+      <div class="ip-line-head"><strong>مصروف @ArabicNumbers.Count(model.Expenses.IndexOf(expense)+1)</strong><button type="button" class="btn small danger" disabled="@saving" @onclick="()=>model.Expenses.Remove(expense)">حذف</button></div>
+      <label>نوع المصروف<InputSelect class="form-control" @bind-Value="expense.ExpenseTypeId"><option value="0">اختر النوع</option>@foreach(var t in expenseTypes){<option value="@t.Id">@t.Name</option>}</InputSelect></label>
+      <label>المبلغ (ريال يمني)<input class="form-control" type="number" min="0.01" step="0.01" @bind="expense.Amount" @bind:event="oninput"/><small>@ArabicNumbers.MoneyWords(expense.Amount)</small></label>
+      <label>البيان<InputText class="form-control" @bind-Value="expense.Notes" placeholder="تفاصيل المصروف"/></label>
+     </div>
+    }
+    <button type="button" class="btn ip-add" disabled="@saving" @onclick="()=>AddExpense(0)">＋ إضافة مصروف آخر</button>
+    <div class="ip-subtotal ip-cost"><small>إجمالي المصروفات</small><strong>@model.TotalExpenses.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(model.TotalExpenses)</small></div>
+   </section>
+   <section class="ip-panel">
+    <div class="ip-heading"><span>04</span><h2>الزكاة والتسوية المالية</h2></div>
+    <div class="ip-choice">
+     <button type="button" class="btn @(!model.ZakatAfterExpenses?"primary":"")" @onclick="()=>model.ZakatAfterExpenses=false">قبل خصم المصروفات</button>
+     <button type="button" class="btn @(model.ZakatAfterExpenses?"primary":"")" @onclick="()=>model.ZakatAfterExpenses=true">بعد خصم المصروفات</button>
+    </div>
+    <div class="ip-grid">
+     <label>نسبة الزكاة %<input class="form-control" type="number" min="0" max="100" step="0.01" @bind="model.ZakatPercent" @bind:event="oninput"/><small>@ArabicNumbers.Percent(model.ZakatPercent)</small></label>
+     <label>المبلغ المدفوع<input class="form-control" type="number" min="0" step="0.01" @bind="model.AmountPaid" @bind:event="oninput"/><small>@ArabicNumbers.MoneyWords(model.AmountPaid)</small></label>
+     <label>طريقة الدفع<InputSelect class="form-control" @bind-Value="model.PaymentMethod"><option value="@PaymentMethod.Cash">نقدي</option><option value="@PaymentMethod.Transfer">تحويل</option><option value="@PaymentMethod.Credit">آجل</option><option value="@PaymentMethod.Mixed">مختلط</option></InputSelect></label>
+    </div>
+    <label>ملاحظات الفاتورة<InputTextArea class="form-control" @bind-Value="model.Notes"/></label>
+   </section>
+   <section class="ip-panel ip-summary">
+    <div class="ip-heading"><span>05</span><h2>الملخص المالي</h2></div>
+    @foreach(var total in Totals)
+    {<div class="ip-total-row"><span>@total.Label</span><div><strong>@total.Value.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(total.Value)</small></div></div>}
+    <div class="ip-net"><small>صافي البيع بعد المصروفات والزكاة</small><strong>@model.NetAmount.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(model.NetAmount)</small></div>
+    <div class="ip-total-row"><span>المتبقي على المشتري</span><div><strong>@model.AmountDue.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(model.AmountDue)</small></div></div>
+   </section>
+   @if(model.AmountPaid>model.GrossAmount){<p class="alert danger">المدفوع أكبر من إجمالي البيع.</p>}
+   <div class="ip-actions">
+    <button type="submit" class="btn primary" disabled="@saving">@(saving?"جارٍ الحفظ...":"حفظ واعتماد الفاتورة")</button>
+    <button type="button" class="btn" disabled="@saving" @onclick="SaveAndPrintAsync">حفظ وطباعة PDF</button>
+    <button type="button" class="btn ghost" disabled="@saving" @onclick="Back">إلغاء</button>
+   </div>
+  }
+  @if(!string.IsNullOrWhiteSpace(message)){<p class="alert danger" role="alert">@message</p>}
+ </EditForm>
+}
+</div>
+@code {
+ [Parameter] public long Id {get;set;}
+ [SupplyParameterFromQuery(Name="farm")] public long? FarmQuery {get;set;}
+ private InvoiceEditorModel model=new();
+ private List<Farm> farms=[];
+ private List<Customer> customers=[];
+ private List<QatType> qatTypes=[];
+ private List<DailyExpenseType> expenseTypes=[];
+ private bool loaded,saving;
+ private string? message;
+ private static readonly HashSet<string> QuickNames=["السقي","أجور العمال","السماد","السماد الحديدي","السم الحديدي","المبيدات","الصيانة","نقل"];
+ private (string Label,decimal Value)[] Totals => [("إجمالي المبيعات",model.GrossAmount),("إجمالي المصروفات",model.TotalExpenses),("وعاء الزكاة",ArabicNumbers.ZakatBase(model.GrossAmount,model.TotalExpenses,model.ZakatAfterExpenses)),("الزكاة",model.ZakatAmount),("المبلغ المدفوع",model.AmountPaid)];
+ protected override async Task OnParametersSetAsync()
+ {
+  loaded=false;
+  try{
+   farms=await Service.GetFarmsAsync();customers=await Service.GetCustomerLookupsAsync();qatTypes=await Service.GetQatTypesAsync();expenseTypes=await Service.GetDailyExpenseTypesAsync();
+   model=Id==0?new InvoiceEditorModel{FarmId=FarmQuery is long f && farms.Any(x=>x.Id==f && x.IsActive)?f:0}:await Service.GetInvoiceEditorAsync(Id);
+   loaded=true;
+  }catch(Exception){message="تعذر تحميل بيانات الفاتورة.";loaded=true;}
+ }
+ private void OpenFarms()=>Nav.NavigateTo("/farms");
+ private void AddExpense(long typeId)=>model.Expenses.Add(new(){ExpenseTypeId=typeId});
+ private Task SaveAsync()=>Persist(false);
+ private Task SaveAndPrintAsync()=>Persist(true);
+ private async Task Persist(bool print)
+ {
+  if(saving)return;
+  saving=true;message=null;
+  try{
+   long savedId=await Service.SaveInvoiceAsync(model);
+   if(print){
+    try{var path=await Pdf.CreateInvoicePdfAsync(savedId);await Pdf.SharePdfAsync(path,"فاتورة البيع");}
+    catch(Exception){message="تم حفظ الفاتورة، ولكن تعذرت الطباعة. افتحها من سجل الفواتير.";Nav.NavigateTo($"/invoices?farm={model.FarmId}&year={model.InvoiceDate.Year}");return;}
+   }
+   Back();
+  }catch(Exception ex){message=ex.Message;}
+  finally{saving=false;}
+ }
+ private void Back()=>Nav.NavigateTo($"/invoices?farm={model.FarmId}&year={model.InvoiceDate.Year}");
+}
