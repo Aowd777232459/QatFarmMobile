@@ -1,4 +1,4 @@
-name: QatFarm 1.2.1 Android + Google Play
+name: QatFarm accounting Android
 
 on:
   workflow_dispatch:
@@ -35,6 +35,11 @@ jobs:
           }
           if (Test-Path "source") { Remove-Item "source" -Recurse -Force }
           Expand-Archive -Path $zip -DestinationPath "source" -Force
+          $app = (Get-ChildItem source -Recurse -Filter QatFarm.Mobile.csproj -File).Directory.FullName
+          Copy-Item "mobile/*" -Destination $app -Recurse -Force
+          $project = Join-Path $app "QatFarm.Mobile.csproj"
+          (Get-Content $project -Raw).Replace('<ApplicationVersion>10</ApplicationVersion>', '<ApplicationVersion>12</ApplicationVersion>').Replace('<ApplicationDisplayVersion>1.2.1</ApplicationDisplayVersion>', '<ApplicationDisplayVersion>1.3.0</ApplicationDisplayVersion>') | Set-Content $project
+
 
       - name: Verify Razor project and locate signing key
         id: locate
@@ -83,8 +88,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build signed AAB and universal APK
+        env:
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
         shell: pwsh
         run: |
+          if (-not $env:KEY_PASSWORD -or -not $env:STORE_PASSWORD) {
+            throw "Set ANDROID_KEY_PASSWORD and ANDROID_STORE_PASSWORD as repository secrets."
+          }
+          $keyFile = Join-Path $env:RUNNER_TEMP "qatfarm-key-pass"
+          $storeFile = Join-Path $env:RUNNER_TEMP "qatfarm-store-pass"
+          [IO.File]::WriteAllText($keyFile, $env:KEY_PASSWORD)
+          [IO.File]::WriteAllText($storeFile, $env:STORE_PASSWORD)
           dotnet publish "${{ steps.locate.outputs.project }}" `
             -f net10.0-android36.0 `
             -c Release `
@@ -93,8 +108,8 @@ jobs:
             -p:AndroidKeyStore=true `
             -p:AndroidSigningKeyStore="${{ steps.locate.outputs.keystore }}" `
             -p:AndroidSigningKeyAlias=qatfarm `
-            -p:AndroidSigningKeyPass=QatFarmMobile2026Key `
-            -p:AndroidSigningStorePass=QatFarmMobile2026Key
+            -p:AndroidSigningKeyPass="file:$keyFile" `
+            -p:AndroidSigningStorePass="file:$storeFile"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Collect release files
@@ -104,22 +119,22 @@ jobs:
 
           $aab = Get-ChildItem -Path "${{ steps.locate.outputs.projectDir }}" -Recurse -Filter "*.aab" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $aab) { throw "No AAB was produced." }
-          Copy-Item $aab.FullName "release/QatFarmMobile-GooglePlay-1.2.1.aab" -Force
+          Copy-Item $aab.FullName "release/QatFarmMobile-GooglePlay-1.3.0.aab" -Force
 
           $apk = Get-ChildItem -Path "${{ steps.locate.outputs.projectDir }}" -Recurse -Filter "*-Signed.apk" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $apk) {
             $apk = Get-ChildItem -Path "${{ steps.locate.outputs.projectDir }}" -Recurse -Filter "*.apk" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           }
           if (-not $apk) { throw "No APK was produced." }
-          Copy-Item $apk.FullName "release/QatFarmMobile-Universal-1.2.1.apk" -Force
+          Copy-Item $apk.FullName "release/QatFarmMobile-Universal-1.3.0.apk" -Force
 
-          Get-FileHash "release/QatFarmMobile-GooglePlay-1.2.1.aab" -Algorithm SHA256 | Format-List | Out-File "release/SHA256.txt"
-          Get-FileHash "release/QatFarmMobile-Universal-1.2.1.apk" -Algorithm SHA256 | Format-List | Out-File "release/SHA256.txt" -Append
+          Get-FileHash "release/QatFarmMobile-GooglePlay-1.3.0.aab" -Algorithm SHA256 | Format-List | Out-File "release/SHA256.txt"
+          Get-FileHash "release/QatFarmMobile-Universal-1.3.0.apk" -Algorithm SHA256 | Format-List | Out-File "release/SHA256.txt" -Append
 
-      - name: Upload QatFarm 1.2.1 release
+      - name: Upload QatFarm 1.3.0 release
         uses: actions/upload-artifact@v4
         with:
-          name: QatFarmMobile-1.2.1-APK-AAB
+          name: QatFarmMobile-1.3.0-APK-AAB
           path: release/*
           if-no-files-found: error
           retention-days: 30
