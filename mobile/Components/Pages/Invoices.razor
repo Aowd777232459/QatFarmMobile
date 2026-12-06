@@ -1,0 +1,144 @@
+@page "/invoices"
+@inject QatFarmService Service
+@inject MobilePdfService Pdf
+@inject AppSession Session
+@inject NavigationManager Nav
+
+<div class="farm-register" dir="rtl">
+ <header class="farm-register-title">
+  <h1>سجل فواتير المزارع</h1>
+  <p>اختر المزرعة لعرض فواتيرها ومصروفاتها وأرباحها مستقلة.</p>
+ </header>
+ <section class="farm-picker" aria-label="اختيار المزرعة">
+  @foreach(var farm in farms)
+  {
+   <button class="btn @(farm.Id==farmFilter?"primary":"")" disabled="@busy" @onclick="() => SelectFarm(farm.Id)">@farm.Name @(!farm.IsActive?" (غير نشطة)":"")</button>
+  }
+ </section>
+ @if(farms.Count==0){<p>أضف مزرعة أولًا من قسم المزارع.</p>}
+ @if(farmFilter==0){<div class="empty-state">اختر مزرعة لفتح سجل فواتيرها.</div>}
+ else
+ {
+  <div class="panel">
+   <h2>@SelectedFarm?.Name</h2>
+   <div class="filter-bar">
+    <label>السنة <input class="form-control" type="number" min="1900" max="9998" @bind="year" @bind:after="ClearRows" disabled="@busy" /></label>
+    <button class="btn" @onclick="LoadAsync" disabled="@busy">عرض</button>
+   </div>
+   <div class="actions">
+    <button class="btn primary" @onclick="NewInvoice" disabled="@(busy || SelectedFarm?.IsActive!=true)">＋ فاتورة لهذه المزرعة</button>
+    <button class="btn" @onclick="PrintFarmAsync" disabled="@busy">طباعة جميع فواتير المزرعة</button>
+    <button class="btn" @onclick="OpenReports" disabled="@busy">تقارير المزرعة</button>
+   </div>
+  </div>
+  @if(loaded)
+  {
+   <div class="farm-register-summary">
+    <div><small>عدد الفواتير المعتمدة</small><strong>@ArabicNumbers.Count(Posted.Count())</strong></div>
+    <div><small>إجمالي المبيعات</small><strong>@ArabicNumbers.Money(Posted.Sum(x=>x.Invoice.GrossAmount))</strong></div>
+    <div><small>مصروفات الفواتير</small><strong>@ArabicNumbers.Money(Posted.Sum(x=>x.Invoice.TotalExpenses))</strong></div>
+    <div><small>الزكاة</small><strong>@ArabicNumbers.Money(Posted.Sum(x=>x.Invoice.ZakatAmount))</strong></div>
+    <div><small>صافي الفواتير</small><strong>@ArabicNumbers.Money(Posted.Sum(x=>x.Invoice.NetAmount))</strong></div>
+    <div><small>المتبقي للتحصيل</small><strong>@ArabicNumbers.Money(Posted.Sum(x=>x.Invoice.AmountDue))</strong></div>
+   </div>
+   <p>الصافي أعلاه بعد مصروفات الفواتير والزكاة، ولا يشمل مصروفات التربية المسجلة منفصلة.</p>
+   <div class="card-list">
+   @foreach(var row in rows)
+   {
+    <article class="data-card invoice-register-card">
+     <div class="invoice-register-main">
+      <div class="grow">
+       <strong class="invoice-register-number">@row.Invoice.InvoiceNumber</strong>
+       <div class="invoice-register-meta"><span>@row.FarmName</span><span>@row.CustomerName</span><span>@row.Invoice.InvoiceDate.ToString("yyyy/MM/dd")</span></div>
+       @if(row.Invoice.Status==InvoiceStatus.Cancelled){<span class="badge danger">ملغاة</span>}
+      </div>
+      <span class="invoice-status-badge @(row.Invoice.PaymentStatus==PaymentStatus.Paid?"paid":row.Invoice.PaymentStatus==PaymentStatus.Partial?"partial":"unpaid")">
+       @(row.Invoice.PaymentStatus==PaymentStatus.Paid?"مدفوعة":row.Invoice.PaymentStatus==PaymentStatus.Partial?"جزئية":"آجلة")
+      </span>
+     </div>
+     <div class="invoice-register-values">
+      <div><span>المبيعات</span><strong>@ArabicNumbers.Money(row.Invoice.GrossAmount)</strong></div>
+      <div><span>المصروفات</span><strong>@ArabicNumbers.Money(row.Invoice.TotalExpenses)</strong></div>
+      <div><span>الزكاة</span><strong>@ArabicNumbers.Money(row.Invoice.ZakatAmount)</strong></div>
+      <div><span>الصافي</span><strong>@ArabicNumbers.Money(row.Invoice.NetAmount)</strong></div>
+      <div><span>المدفوع</span><strong>@ArabicNumbers.Money(row.Invoice.AmountPaid)</strong></div>
+      <div><span>المتبقي</span><strong>@ArabicNumbers.Money(row.Invoice.AmountDue)</strong></div>
+     </div>
+     <div class="invoice-register-actions">
+      <button class="btn small" disabled="@busy" @onclick="() => PrintAsync(row.Invoice.Id)">طباعة التفاصيل PDF</button>
+      @if(Session.IsAdmin && row.Invoice.Status!=InvoiceStatus.Cancelled)
+      {
+       <button class="btn small" disabled="@busy" @onclick="() => EditInvoice(row.Invoice.Id)">تعديل</button>
+       <button class="btn small danger" disabled="@busy" @onclick="() => CancelAsync(row.Invoice.Id)">إلغاء الفاتورة</button>
+      }
+     </div>
+    </article>
+   }
+   </div>
+   @if(rows.Count==0){<div class="empty-state">لا توجد فواتير لهذه المزرعة في السنة المختارة.</div>}
+  }
+ }
+ @if(busy){<p role="status">جارٍ التنفيذ...</p>}
+ @if(!string.IsNullOrEmpty(message)){<div class="alert @(ok?"success":"danger")" role="status">@message</div>}
+</div>
+
+@code {
+ [SupplyParameterFromQuery(Name="farm")] public long? FarmQuery { get; set; }
+ [SupplyParameterFromQuery(Name="year")] public int? YearQuery { get; set; }
+ private List<Farm> farms=[];
+ private List<InvoiceListRow> rows=[];
+ private long farmFilter;
+ private int year=DateTime.Today.Year;
+ private bool loaded,busy,ok;
+ private string? message;
+ private Farm? SelectedFarm=>farms.FirstOrDefault(f=>f.Id==farmFilter);
+ private IEnumerable<InvoiceListRow> Posted=>rows.Where(x=>x.Invoice.Status==InvoiceStatus.Posted);
+ protected override async Task OnParametersSetAsync()
+ {
+  farms=await Service.GetFarmsAsync();
+  farmFilter=FarmQuery is long id && farms.Any(f=>f.Id==id)?id:0;
+  year=YearQuery is int y && y>=1900 && y<=9998?y:DateTime.Today.Year;
+  await LoadAsync();
+ }
+ private void ClearRows(){rows=[];loaded=false;message=null;}
+ private async Task SelectFarm(long id){farmFilter=id;await LoadAsync();}
+ private void NewInvoice()=>Nav.NavigateTo($"/invoice/new?farm={farmFilter}");
+ private void EditInvoice(long id)=>Nav.NavigateTo($"/invoice/{id}?farm={farmFilter}");
+ private void OpenReports()=>Nav.NavigateTo($"/reports?farm={farmFilter}");
+ private bool ValidYear=>year>=1900 && year<=9998;
+ private async Task LoadAsync()
+ {
+  ClearRows();
+  if(farmFilter==0)return;
+  if(!ValidYear){message="أدخل سنة صحيحة.";ok=false;return;}
+  busy=true;
+  try{rows=await Service.GetInvoicesAsync(farmFilter,year);loaded=true;}
+  catch(Exception){ok=false;message="تعذر عرض فواتير المزرعة.";}
+  finally{busy=false;}
+ }
+ private async Task PrintAsync(long id)
+ {
+  if(busy || !rows.Any(r=>r.Invoice.Id==id && r.Invoice.FarmId==farmFilter))return;
+  busy=true;
+  try{var path=await Pdf.CreateInvoicePdfAsync(id);await Pdf.SharePdfAsync(path,"مشاركة الفاتورة");ok=true;message="تم تجهيز الفاتورة.";}
+  catch(Exception){ok=false;message="تعذر تجهيز الفاتورة.";}
+  finally{busy=false;}
+ }
+ private async Task PrintFarmAsync()
+ {
+  if(busy || farmFilter==0)return;
+  if(!ValidYear){ok=false;message="أدخل سنة صحيحة.";return;}
+  busy=true;
+  try{var path=await Pdf.CreateAnnualInvoicesPdfAsync(farmFilter,year);await Pdf.SharePdfAsync(path,"فواتير المزرعة");ok=true;message="تم تجهيز فواتير المزرعة.";}
+  catch(Exception){ok=false;message="تعذر تجهيز التقرير.";}
+  finally{busy=false;}
+ }
+ private async Task CancelAsync(long id)
+ {
+  if(busy || !Session.IsAdmin || !rows.Any(r=>r.Invoice.Id==id && r.Invoice.FarmId==farmFilter))return;
+  busy=true;
+  try{await Service.CancelInvoiceAsync(id);await LoadAsync();ok=true;message="تم إلغاء الفاتورة.";}
+  catch(Exception){ok=false;message="تعذر إلغاء الفاتورة.";}
+  finally{busy=false;}
+ }
+}
