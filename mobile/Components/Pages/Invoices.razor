@@ -9,6 +9,7 @@
   <h1>الفواتير</h1>
   <p>فاتورة موحدة لكل المزارع · سجل مستقل حسب المزرعة</p>
   <button class="btn primary" @onclick="NewInvoice" disabled="@busy">＋ فاتورة بيع جديدة</button>
+  @if(Session.CanRecordPayments){<button class="btn" @onclick="OpenNetwork">سجل مبيعات الشبكة</button>}
  </header>
  <div class="panel">
   <label>تصفية سجل الفواتير حسب المزرعة</label>
@@ -80,11 +81,16 @@
    @if(rows.Count==0){<div class="empty-state">لا توجد فواتير لهذه المزرعة في السنة المختارة.</div>}
   }
  }
+ @if(SyncQuery=="failed" || SyncQuery=="conflict"){<p class="alert danger">حُفظت الفاتورة محليًا ولم تُنشر على الشبكة. راجع سجل الشبكة لإعادة الإرسال أو معالجة التعارض.</p>}
+ @if(PrintQuery=="failed"){<p class="alert danger">تم حفظ الفاتورة؛ تعذرت الطباعة. أعد الطباعة من السجل.</p>}
+ @if(SyncQuery=="ok"){<p class="alert success">تم حفظ الفاتورة ونشر ملخصها على الشبكة.</p>}
  @if(busy){<p role="status">جارٍ التنفيذ...</p>}
  @if(!string.IsNullOrEmpty(message)){<div class="alert @(ok?"success":"danger")" role="status">@message</div>}
 </div>
 
 @code {
+ [SupplyParameterFromQuery(Name="sync")] public string? SyncQuery {get;set;}
+ [SupplyParameterFromQuery(Name="print")] public string? PrintQuery {get;set;}
  [SupplyParameterFromQuery(Name="farm")] public long? FarmQuery { get; set; }
  [SupplyParameterFromQuery(Name="year")] public int? YearQuery { get; set; }
  private List<Farm> farms=[];
@@ -104,6 +110,7 @@
  }
  private void ClearRows(){rows=[];loaded=false;message=null;}
  private async Task SelectFarm(long id){farmFilter=id;await LoadAsync();}
+ private void OpenNetwork()=>Nav.NavigateTo("/network-sales");
  private void NewInvoice()=>Nav.NavigateTo("/invoice/new");
  private void EditInvoice(long id)=>Nav.NavigateTo($"/invoice/{id}?farm={farmFilter}");
  private void OpenReports()=>Nav.NavigateTo($"/reports?farm={farmFilter}");
@@ -139,7 +146,7 @@
  {
   if(busy || !Session.IsAdmin || !rows.Any(r=>r.Invoice.Id==id && r.Invoice.FarmId==farmFilter))return;
   busy=true;
-  try{await Service.CancelInvoiceAsync(id);await LoadAsync();ok=true;message="تم إلغاء الفاتورة.";}
+  try{await Service.CancelInvoiceAsync(id);var sync=await SalesNetwork.PublishAsync(Service,id);await LoadAsync();ok=true;message=sync=="failed"||sync=="conflict"?"تم الإلغاء محليًا؛ تعذر نشر التغيير على الشبكة.":"تم إلغاء الفاتورة.";}
   catch(Exception){ok=false;message="تعذر إلغاء الفاتورة.";}
   finally{busy=false;}
  }
