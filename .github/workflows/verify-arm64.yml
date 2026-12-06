@@ -1,0 +1,35 @@
+name: Verify the packaged ARM64 farm app
+
+on:
+  push:
+    branches: [verify/accounting-1.4-arm64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: QatFarm-Accounting-1.4.0-ARM64
+          path: verified
+          github-token: ${{ github.token }}
+          run-id: 47693151133
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install ARM64 APK and open its trial balance on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: python3 tests/android_arm64_smoke.py
