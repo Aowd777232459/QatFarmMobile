@@ -43,6 +43,20 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual((final["101"], final["102"], final["401"]), (34000, 16000, -100000))
         self.assertEqual(sum(final[a] for a in ["401","501","502","503"]), -84000)
 
+    def test_financial_position_and_running_customer_balance(self):
+        totals = self.balances(6)
+        assets = sum(v for k,v in totals.items() if k.startswith("1"))
+        liabilities = -sum(v for k,v in totals.items() if k.startswith("2"))
+        equity = -sum(v for k,v in totals.items() if k.startswith(("3","4","5")))
+        self.assertEqual(assets, liabilities + equity)
+        self.assertEqual((assets, liabilities, equity), (97000,4000,93000))
+        opening = self.balances(3).get("110",0)
+        running = opening
+        for day, memo, dr, cr, cents in self.db.execute(SQL,(6,)):
+            if day >= 3:
+                running += (cents if dr=="110" else 0)-(cents if cr=="110" else 0)
+        self.assertEqual(running,totals["110"])
+
 
 if __name__ == "__main__":
     unittest.main()
