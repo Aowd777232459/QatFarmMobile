@@ -44,8 +44,8 @@ else
     <h2>سند قيد يدوي</h2>
     <div class="card">
         <label>التاريخ <input type="date" @bind="day" /></label>
-        <label>مدين <select @bind="debit">@foreach(var code in Ledger.ManualAccounts){<option value="@code">@Ledger.Accounts[code]</option>}</select></label>
-        <label>دائن <select @bind="credit">@foreach(var code in Ledger.ManualAccounts){<option value="@code">@Ledger.Accounts[code]</option>}</select></label>
+        <label>مدين <select @bind="debit">@foreach(var code in Ledger.ManualAccounts){<option value="@(code)">@Ledger.Accounts[code]</option>}</select></label>
+        <label>دائن <select @bind="credit">@foreach(var code in Ledger.ManualAccounts){<option value="@(code)">@Ledger.Accounts[code]</option>}</select></label>
         <label>المبلغ <input type="number" step="0.01" min="0.01" @bind="amount" /></label>
         <label>البيان <input maxlength="200" @bind="memo" /></label>
         <button class="btn primary" disabled="@saving" @onclick="Save">ترحيل السند</button>
