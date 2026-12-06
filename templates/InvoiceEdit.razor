@@ -132,11 +132,12 @@ else
   saving=true;message=null;
   try{
    long savedId=await Service.SaveInvoiceAsync(model);
+   var sync=await SalesNetwork.PublishAsync(Service,savedId);
    if(print){
     try{var path=await Pdf.CreateInvoicePdfAsync(savedId);await Pdf.SharePdfAsync(path,"فاتورة البيع");}
-    catch(Exception){message="تم حفظ الفاتورة، ولكن تعذرت الطباعة. افتحها من سجل الفواتير.";Nav.NavigateTo($"/invoices?farm={model.FarmId}&year={model.InvoiceDate.Year}");return;}
+    catch(Exception){message="تم حفظ الفاتورة، ولكن تعذرت الطباعة. افتحها من سجل الفواتير.";Nav.NavigateTo($"/invoices?farm={model.FarmId}&year={model.InvoiceDate.Year}&sync={sync}&print=failed");return;}
    }
-   Back();
+   Nav.NavigateTo($"/invoices?farm={model.FarmId}&year={model.InvoiceDate.Year}&sync={sync}");
   }catch(Exception ex){message=ex.Message;}
   finally{saving=false;}
  }
