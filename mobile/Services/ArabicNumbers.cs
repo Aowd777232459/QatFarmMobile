@@ -55,5 +55,27 @@ public static class ArabicNumbers
         Math.Max(0m,afterExpenses?gross-expenses:gross);
     public static decimal Zakat(decimal gross,decimal expenses,decimal percent,bool afterExpenses) =>
         Math.Round(ZakatBase(gross,expenses,afterExpenses)*percent/100m,2);
+
+    // HTML number inputs reject Arabic keyboard digits on some Android WebViews.
+    // Parse explicitly, without silently treating invalid input as zero.
+    public static bool TryInput(string? raw, out decimal value, bool whole=false)
+    {
+        value=0;
+        if(string.IsNullOrWhiteSpace(raw)) return false;
+        var s=new System.Text.StringBuilder();
+        foreach(char c in raw.Trim())
+        {
+            if(c>='٠' && c<='٩') s.Append((char)('0'+c-'٠'));
+            else if(c>='۰' && c<='۹') s.Append((char)('0'+c-'۰'));
+            else if(c=='٫') s.Append('.');
+            else if(c=='٬') s.Append(',');
+            else s.Append(c);
+        }
+        string normalized=s.ToString();
+        // Commas must be genuine thousands separators, never a decimal guess.
+        if(!System.Text.RegularExpressions.Regex.IsMatch(normalized,@"^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]{0,2})?$")) return false;
+        if(!decimal.TryParse(normalized.Replace(",",""),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out value)) return false;
+        return whole ? value<=int.MaxValue && !normalized.Contains('.') : value<=1000000000000m;
+    }
     public static string BasisLabel(bool afterExpenses) => afterExpenses?"بعد خصم مصروفات الفاتورة":"قبل خصم المصروفات (إجمالي البيع)";
 }
