@@ -1,0 +1,99 @@
+@page "/network-sales"
+@inject QatFarmService Service
+@inject AppSession Session
+@inject NavigationManager Nav
+<div class="invoice-pro" dir="rtl">
+ <header class="ip-hero"><small>QATFARM · الشبكة</small><h1>سجل المبيعات المشترك</h1><p>عرض ملخصات الفواتير المنشورة من الجوالات المتصلة</p></header>
+ @if(!Session.CanRecordPayments){<p>هذه الصفحة متاحة للمدير والمحاسب.</p>}
+ else
+ {
+  @if(Session.IsAdmin)
+  {
+   <section class="ip-panel">
+    <h2>إعداد الاتصال</h2>
+    <p>يتطلب خادمًا خاصًا يعمل عبر HTTPS. لا تُرسل البيانات ما لم يتم إعداد الاتصال.</p>
+    <label>عنوان الخادم<input class="form-control" @bind="url" placeholder="https://server.example.com:8443"/></label>
+    <label>مفتاح الوصول<input class="form-control" type="password" @bind="token" autocomplete="off"/></label>
+    <label><input type="checkbox" @bind="publish"/> السماح لهذا الجهاز بنشر ملخصاته (مفتاح الكتابة مطلوب)</label>
+    <button class="btn primary" disabled="@busy" @onclick="Configure">حفظ الاتصال</button>
+    <button class="btn" disabled="@busy" @onclick="Disconnect">قطع الاتصال</button>
+   </section>
+  }
+  <section class="ip-panel">
+   <h2>@(configured?"الاتصال مضبوط":"الاتصال غير مضبوط")</h2>
+   <p>السجل المشترك للقراءة والمراجعة؛ لا يغير دفاتر الجوال المحلية ولا يستبدل نسختها الاحتياطية.</p>
+   <button class="btn primary" disabled="@(!configured||busy)" @onclick="Refresh">تحديث مبيعات الشبكة</button>
+   @if(Session.IsAdmin)
+   {
+    <label>سنة النشر<input class="form-control" type="number" min="1900" max="9998" @bind="year"/></label>
+    <button class="btn" disabled="@(!configured||busy)" @onclick="PublishYear">نشر / إعادة إرسال ملخصات فواتير هذا الجهاز</button>
+   }
+   @if(!string.IsNullOrWhiteSpace(message)){<p role="status">@message</p>}
+  </section>
+  <section class="ip-panel">
+   <h2>الفواتير المنشورة</h2>
+   <label>المزرعة<InputSelect class="form-control" @bind-Value="filter"><option value="">كل المزارع</option>@foreach(var name in rows.Select(x=>x.Farm).Distinct().OrderBy(x=>x)){<option value="@name">@name</option>}</InputSelect></label>
+   <p>عدد السجلات المعروضة: @ArabicNumbers.Count(Visible.Count())</p>
+   @foreach(var row in Visible)
+   {
+    <div class="ip-line">
+     <strong>@row.Farm · @row.Number</strong><small>@row.Date · @(row.Status=="Cancelled"?"ملغاة":row.Status=="Posted"?"معتمدة":"مسودة")</small>
+     <div>المبيعات: @ArabicNumbers.Money(row.Gross)</div>
+     <div>المصروفات: @ArabicNumbers.Money(row.Expenses)</div>
+     <div>الزكاة: @ArabicNumbers.Money(row.Zakat)</div>
+     <div>الصافي: @ArabicNumbers.Money(row.Net)</div>
+     <div>المتبقي: @ArabicNumbers.Money(row.Due)</div>
+    </div>
+   }
+  </section>
+ }
+ <button class="btn" @onclick="Back">العودة للفواتير</button>
+</div>
+@code {
+ private string url="",token="",filter="",message="";
+ private bool publish,configured,busy;
+ private int year=DateTime.Today.Year;
+ private List<NetworkSale> rows=[];
+ private IEnumerable<NetworkSale> Visible=>rows.Where(x=>filter==""||x.Farm==filter);
+ protected override async Task OnInitializedAsync()
+ {
+  if(!Session.CanRecordPayments)return;
+  try{configured=await SalesNetwork.ConfiguredAsync();if(configured)await Refresh();}
+  catch(Exception){message="تعذر قراءة إعدادات الاتصال.";}
+ }
+ private async Task Configure()
+ {
+  if(!Session.IsAdmin||busy)return;
+  busy=true;
+  try{await SalesNetwork.ConfigureAsync(url,token,publish);token="";configured=true;message="تم حفظ الإعدادات. تحقق من الاتصال بزر التحديث.";}
+  catch(Exception){message="تعذر حفظ الاتصال. تأكد من العنوان ومفتاح الوصول.";}
+  finally{busy=false;}
+ }
+ private void Disconnect(){if(!Session.IsAdmin||busy)return;SalesNetwork.Disconnect();configured=false;rows=[];token="";message="تم قطع الاتصال بهذا الجهاز.";}
+ private async Task Refresh()
+ {
+  if(busy||!Session.CanRecordPayments)return;
+  busy=true;
+  try{rows=await SalesNetwork.ReadAsync();message="تم تحديث سجل الشبكة.";}
+  catch(Exception){message="تعذر الاتصال بالخادم. البيانات المعروضة قديمة إن وجدت.";}
+  finally{busy=false;}
+ }
+ private async Task PublishYear()
+ {
+  if(busy||!Session.IsAdmin)return;
+  if(year<1900||year>9998){message="أدخل سنة صحيحة.";return;}
+  busy=true;
+  try{
+   var local=await Service.GetInvoicesAsync(null,year);
+   int done=0,failed=0,conflicts=0,disabled=0;
+   foreach(var row in local){
+    switch(await SalesNetwork.PublishAsync(Service,row.Invoice.Id)){
+     case "ok":done++;break;case "conflict":conflicts++;break;case "local":disabled++;break;default:failed++;break;
+    }
+   }
+   message=$"تم نشر {ArabicNumbers.Count(done)}؛ تعارض {ArabicNumbers.Count(conflicts)}؛ تعذر {ArabicNumbers.Count(failed)}؛ لم يُفعّل النشر {ArabicNumbers.Count(disabled)}.";
+  }catch(Exception){message="تعذر نشر الفواتير.";}
+  finally{busy=false;}
+ }
+ private void Back()=>Nav.NavigateTo("/invoices");
+}
