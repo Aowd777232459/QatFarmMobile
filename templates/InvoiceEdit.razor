@@ -35,21 +35,21 @@ else
   {
    <section class="ip-panel">
     <div class="ip-heading"><span>02</span><h2>عمليات البيع</h2></div>
-    <p class="ip-muted">أضف كل عملية بيع في بطاقة مستقلة. العدد: @ArabicNumbers.Count(model.Items.Count)</p>
+    <p class="ip-muted">كل بند يمثل نوعية قات كاملة: عدد الحبات × سعر الحبة. أضف نوعية أخرى في الفاتورة نفسها.</p>
     @foreach(var item in model.Items)
     {
      <div class="ip-line" @key="item">
-      <div class="ip-line-head"><strong>عملية بيع @ArabicNumbers.Count(model.Items.IndexOf(item)+1)</strong><button type="button" class="btn small danger" disabled="@(saving || model.Items.Count<=1)" @onclick="()=>model.Items.Remove(item)">حذف</button></div>
+      <div class="ip-line-head"><strong>الصنف رقم @(model.Items.IndexOf(item)+1)</strong><button type="button" class="btn small danger" disabled="@(saving || model.Items.Count<=1)" @onclick="()=>RemoveItem(item)">حذف</button></div>
       <label>الصنف<InputSelect class="form-control" @bind-Value="item.QatTypeId"><option value="0">اختر الصنف</option>@foreach(var q in qatTypes){<option value="@q.Id">@q.Name</option>}</InputSelect></label>
       <div class="ip-grid">
-       <label>الكمية<input class="form-control" type="number" min="1" step="1" @bind="item.Quantity" @bind:event="oninput"/><small>@ArabicNumbers.Words(item.Quantity)</small></label>
-       <label>سعر الوحدة (ريال)<input class="form-control" type="number" min="0.01" step="0.01" @bind="item.UnitPrice" @bind:event="oninput"/><small>@ArabicNumbers.MoneyWords(item.UnitPrice)</small></label>
+       <label>عدد الحبات<input class="form-control ip-number" type="text" inputmode="numeric" dir="ltr" autocomplete="off" placeholder="0" value='@NumberText(item,"quantity",item.Quantity)' @oninput='e=>SetNumber(item,"quantity",e.Value?.ToString(),v=>item.Quantity=(int)v,true,false)' aria-invalid='@Invalid(item,"quantity")'/>@if(Invalid(item,"quantity")){<small class="ip-error">أدخل عدد حبات صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.Words(item.Quantity)</small></label>
+       <label>سعر الحبة (ريال)<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" value='@NumberText(item,"price",item.UnitPrice)' @oninput='e=>SetNumber(item,"price",e.Value?.ToString(),v=>item.UnitPrice=v,false,false)' aria-invalid='@Invalid(item,"price")'/>@if(Invalid(item,"price")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.MoneyWords(item.UnitPrice)</small></label>
       </div>
-      <div class="ip-subtotal"><small>إجمالي البند</small><strong>@item.Total.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(item.Total)</small></div>
+      <div class="ip-subtotal"><small>إجمالي الصنف (@item.Quantity × @item.UnitPrice.ToString("0.##"))</small><strong>@item.Total.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(item.Total)</small></div>
      </div>
     }
-    <button type="button" class="btn ip-add" disabled="@saving" @onclick="()=>model.Items.Add(new())">＋ إضافة عملية بيع أخرى</button>
-    <div class="ip-subtotal"><small>إجمالي المبيعات</small><strong>@model.GrossAmount.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(model.GrossAmount)</small></div>
+    <button type="button" class="btn ip-add" disabled="@saving" @onclick="()=>model.Items.Add(new())">＋ إضافة نوعية قات أخرى</button>
+    <div class="ip-subtotal"><small>إجمالي الفاتورة · @model.Items.Sum(x=>(long)x.Quantity) حبة</small><strong>@model.GrossAmount.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(model.GrossAmount)</small></div>
    </section>
    <section class="ip-panel">
     <div class="ip-heading"><span>03</span><h2>مصروفات الفاتورة</h2></div>
@@ -61,9 +61,9 @@ else
     @foreach(var expense in model.Expenses)
     {
      <div class="ip-line" @key="expense">
-      <div class="ip-line-head"><strong>مصروف @ArabicNumbers.Count(model.Expenses.IndexOf(expense)+1)</strong><button type="button" class="btn small danger" disabled="@saving" @onclick="()=>model.Expenses.Remove(expense)">حذف</button></div>
+      <div class="ip-line-head"><strong>مصروف @ArabicNumbers.Count(model.Expenses.IndexOf(expense)+1)</strong><button type="button" class="btn small danger" disabled="@saving" @onclick="()=>RemoveExpense(expense)">حذف</button></div>
       <label>نوع المصروف<InputSelect class="form-control" @bind-Value="expense.ExpenseTypeId"><option value="0">اختر النوع</option>@foreach(var t in expenseTypes){<option value="@t.Id">@t.Name</option>}</InputSelect></label>
-      <label>المبلغ (ريال يمني)<input class="form-control" type="number" min="0.01" step="0.01" @bind="expense.Amount" @bind:event="oninput"/><small>@ArabicNumbers.MoneyWords(expense.Amount)</small></label>
+      <label>المبلغ (ريال يمني)<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" value='@NumberText(expense,"amount",expense.Amount)' @oninput='e=>SetNumber(expense,"amount",e.Value?.ToString(),v=>expense.Amount=v,false,false)' aria-invalid='@Invalid(expense,"amount")'/>@if(Invalid(expense,"amount")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.MoneyWords(expense.Amount)</small></label>
       <label>البيان<InputText class="form-control" @bind-Value="expense.Notes" placeholder="تفاصيل المصروف"/></label>
      </div>
     }
@@ -77,8 +77,8 @@ else
      <button type="button" class="btn @(model.ZakatAfterExpenses?"primary":"")" @onclick="()=>model.ZakatAfterExpenses=true">بعد خصم المصروفات</button>
     </div>
     <div class="ip-grid">
-     <label>نسبة الزكاة %<input class="form-control" type="number" min="0" max="100" step="0.01" @bind="model.ZakatPercent" @bind:event="oninput"/><small>@ArabicNumbers.Percent(model.ZakatPercent)</small></label>
-     <label>المبلغ المدفوع<input class="form-control" type="number" min="0" step="0.01" @bind="model.AmountPaid" @bind:event="oninput"/><small>@ArabicNumbers.MoneyWords(model.AmountPaid)</small></label>
+     <label>نسبة الزكاة %<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" value='@NumberText(model,"zakat",model.ZakatPercent)' @oninput='e=>SetNumber(model,"zakat",e.Value?.ToString(),v=>model.ZakatPercent=v,false,true)' aria-invalid='@Invalid(model,"zakat")'/>@if(Invalid(model,"zakat")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.Percent(model.ZakatPercent)</small></label>
+     <label>المبلغ المدفوع<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" value='@NumberText(model,"paid",model.AmountPaid)' @oninput='e=>SetNumber(model,"paid",e.Value?.ToString(),v=>model.AmountPaid=v,false,true)' aria-invalid='@Invalid(model,"paid")'/>@if(Invalid(model,"paid")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.MoneyWords(model.AmountPaid)</small></label>
      <label>طريقة الدفع<InputSelect class="form-control" @bind-Value="model.PaymentMethod"><option value="@PaymentMethod.Cash">نقدي</option><option value="@PaymentMethod.Transfer">تحويل</option><option value="@PaymentMethod.Credit">آجل</option><option value="@PaymentMethod.Mixed">مختلط</option></InputSelect></label>
     </div>
     <label>ملاحظات الفاتورة<InputTextArea class="form-control" @bind-Value="model.Notes"/></label>
@@ -90,6 +90,7 @@ else
     <div class="ip-net"><small>صافي البيع بعد المصروفات والزكاة</small><strong>@model.NetAmount.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(model.NetAmount)</small></div>
     <div class="ip-total-row"><span>المتبقي على المشتري</span><div><strong>@model.AmountDue.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(model.AmountDue)</small></div></div>
    </section>
+   @if(invalidNumbers.Count>0){<p class="alert danger" role="alert">هناك قيم رقمية غير صحيحة؛ الإجماليات تعرض آخر قيمة صحيحة ولن يتم الحفظ حتى تصحيحها.</p>}
    @if(model.AmountPaid>model.GrossAmount){<p class="alert danger">المدفوع أكبر من إجمالي البيع.</p>}
    <div class="ip-actions">
     <button type="submit" class="btn primary" disabled="@saving">@(saving?"جارٍ الحفظ...":"حفظ واعتماد الفاتورة")</button>
@@ -110,15 +111,30 @@ else
  private List<QatType> qatTypes=[];
  private List<DailyExpenseType> expenseTypes=[];
  private bool loaded,saving;
+ private readonly Dictionary<(object Owner,string Field),string> rawNumbers=new();
+ private readonly HashSet<(object Owner,string Field)> invalidNumbers=new();
+ private string NumberText(object owner,string field,decimal value)=>rawNumbers.TryGetValue((owner,field),out var raw)?raw:(value==0?"":value.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture));
+ private bool Invalid(object owner,string field)=>invalidNumbers.Contains((owner,field));
+ private void SetNumber(object owner,string field,string? raw,Action<decimal> assign,bool whole=false,bool optional=false)
+ {
+  var key=(owner,field);rawNumbers[key]=raw??"";
+  if(optional && string.IsNullOrWhiteSpace(raw)){assign(0);invalidNumbers.Remove(key);return;}
+  if(ArabicNumbers.TryInput(raw,out var n,whole) && (field!="zakat" || n<=100) && (optional || n>0)) {assign(n);invalidNumbers.Remove(key);}
+  else {invalidNumbers.Add(key);}
+ }
+ private void ClearNumbers(object owner){foreach(var k in rawNumbers.Keys.Where(k=>ReferenceEquals(k.Owner,owner)).ToList()){rawNumbers.Remove(k);invalidNumbers.Remove(k);}}
+ private void RemoveItem(InvoiceItemInput item){model.Items.Remove(item);ClearNumbers(item);}
+ private void RemoveExpense(InvoiceExpenseInput item){model.Expenses.Remove(item);ClearNumbers(item);}
  private string? message;
  private static readonly HashSet<string> QuickNames=["السقي","أجور العمال","السماد","السماد الحديدي","السم الحديدي","المبيدات","الصيانة","نقل"];
  private (string Label,decimal Value)[] Totals => [("إجمالي المبيعات",model.GrossAmount),("إجمالي المصروفات",model.TotalExpenses),("وعاء الزكاة",ArabicNumbers.ZakatBase(model.GrossAmount,model.TotalExpenses,model.ZakatAfterExpenses)),("الزكاة",model.ZakatAmount),("المبلغ المدفوع",model.AmountPaid)];
  protected override async Task OnParametersSetAsync()
  {
-  loaded=false;
+  loaded=false;rawNumbers.Clear();invalidNumbers.Clear();
   try{
    farms=await Service.GetFarmsAsync();customers=await Service.GetCustomerLookupsAsync();qatTypes=await Service.GetQatTypesAsync();expenseTypes=await Service.GetDailyExpenseTypesAsync();
    model=Id==0?new InvoiceEditorModel{FarmId=FarmQuery is long f && farms.Any(x=>x.Id==f && x.IsActive)?f:0}:await Service.GetInvoiceEditorAsync(Id);
+   if(model.Items.Count==0)model.Items.Add(new());
    loaded=true;
   }catch(Exception){message="تعذر تحميل بيانات الفاتورة.";loaded=true;}
  }
@@ -129,6 +145,8 @@ else
  private async Task Persist(bool print)
  {
   if(saving)return;
+  if(invalidNumbers.Count>0){message="صحح الحقول الرقمية المشار إليها قبل الحفظ.";return;}
+  if(model.Items.Count==0 || model.Items.Any(x=>x.Quantity<=0 || x.UnitPrice<=0 || x.QatTypeId<=0) || model.Expenses.Any(x=>x.Amount<=0 || x.ExpenseTypeId<=0)){message="اختر نوعية كل صنف واكتب عدد الحبات وسعر الحبة، وأكمل المصروفات أو احذف البنود الفارغة.";return;}
   saving=true;message=null;
   try{
    long savedId=await Service.SaveInvoiceAsync(model);
