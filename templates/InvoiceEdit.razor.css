@@ -22,3 +22,5 @@
 .ip-total-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:12px;align-items:center;border-bottom:1px solid #92ad9f44;padding:10px 0}
 .ip-total-row div{display:grid;gap:4px;text-align:left;overflow-wrap:anywhere}.ip-total-row small{font-size:.75rem;line-height:1.5}
 @media(max-width:380px){.ip-panel,.ip-line{padding:12px}.ip-grid{grid-template-columns:1fr}.ip-hero{padding:18px}.ip-total-row{grid-template-columns:1fr}.ip-total-row div{text-align:right}}
+
+.ip-number{font-variant-numeric:tabular-nums;text-align:right;touch-action:manipulation;user-select:text;-webkit-user-select:text}.ip-number[aria-invalid=true]{border:2px solid #b42318}.ip-error{color:#b42318;opacity:1!important}
