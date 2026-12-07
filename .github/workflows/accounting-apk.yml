@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Test Arabic numbers and zakat bases
+      - name: Test Arabic keyboard numbers, invoice quantities and zakat bases
         run: dotnet run --project tests/ArabicNumbers/ArabicNumbers.csproj
       - name: Install .NET Android workload
         run: dotnet workload install maui-android --skip-manifest-update
@@ -52,7 +52,7 @@ jobs:
           dotnet publish "$project" -c Release -o publish-arm64 \
             -p:RuntimeIdentifiers=android-arm64 -p:RuntimeIdentifier=android-arm64 \
             -p:ApplicationId=com.qatfarm.mobile.accountingpreview \
-            -p:ApplicationDisplayVersion=1.7.1 -p:ApplicationVersion=17 \
+            -p:ApplicationDisplayVersion=1.7.2 -p:ApplicationVersion=18 \
             -p:AndroidPackageFormats=apk -p:AndroidKeyStore=false
       - name: Verify lightweight ARM64 package and signature
         run: |
@@ -64,11 +64,11 @@ jobs:
           grep -F "package: name='com.qatfarm.mobile.accountingpreview'" manifest-info.txt
           python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); abis={n.split("/")[1] for n in z.namelist() if n.startswith("lib/") and n.endswith(".so")}; print("Native ABIs:",abis); assert abis=={"arm64-v8a"},abis' "$apk"
           mkdir -p phone
-          cp "$apk" phone/QatFarm-S22-ARM64-1.7.1.apk
+          cp "$apk" phone/QatFarm-S22-ARM64-1.7.2.apk
           ls -lh phone/*.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: QatFarm-S22-ARM64-1.7.1
+          name: QatFarm-S22-ARM64-1.7.2
           path: phone/*.apk
           if-no-files-found: error
       - name: Publish separate emulator-only verification package
@@ -76,7 +76,7 @@ jobs:
           dotnet publish "$project" -c Release -o publish-test \
             -p:RuntimeIdentifiers=android-x64 -p:RuntimeIdentifier=android-x64 \
             -p:ApplicationId=com.qatfarm.mobile.accountingpreview \
-            -p:ApplicationDisplayVersion=1.7.1 -p:ApplicationVersion=17 \
+            -p:ApplicationDisplayVersion=1.7.2 -p:ApplicationVersion=18 \
             -p:AndroidPackageFormats=apk -p:AndroidKeyStore=false
           apk=$(find publish-test -name '*-Signed.apk' -print -quit)
           test -n "$apk"
@@ -84,7 +84,7 @@ jobs:
           cp "$apk" verified/QatFarm-Emulator-Test.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: QatFarm-Emulator-Test-1.7.1
+          name: QatFarm-Emulator-Test-1.7.2
           path: verified/*.apk
           if-no-files-found: error
 
@@ -96,7 +96,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: QatFarm-Emulator-Test-1.7.1
+          name: QatFarm-Emulator-Test-1.7.2
           path: verified
       - name: Enable emulator acceleration
         run: |
