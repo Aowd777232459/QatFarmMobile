@@ -1,8 +1,12 @@
 using QatFarm.Mobile.Models;
 using Microsoft.Maui.Storage;
 #if ANDROID
-using Android.Graphics;
-using Android.Graphics.Pdf;
+using Color = Android.Graphics.Color;
+using Paint = Android.Graphics.Paint;
+using PaintFlags = Android.Graphics.PaintFlags;
+using Typeface = Android.Graphics.Typeface;
+using TypefaceStyle = Android.Graphics.TypefaceStyle;
+using PdfDocument = Android.Graphics.Pdf.PdfDocument;
 #endif
 
 namespace QatFarm.Mobile.Services;
