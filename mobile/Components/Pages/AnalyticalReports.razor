@@ -28,6 +28,32 @@ else
         {
             <p>بداية التصفية @policy.StartDate.ToString("yyyy/MM/dd") · الملكية الخاصة @policy.OwnerPercent% · المناصفة من حصة الشريك @policy.ShareOfPartnerPercent%</p>
             <p>الرصيد الافتتاحي للخسائر: @M(policy.OpeningLoss)</p>
+            <details>
+                <summary>الحساب الجاري للشريك والتحسينات الرأسمالية — تسجيل سند</summary>
+                <p>هذه الحركات لا تخصم من رأس البيع. سجل حركة واحدة لكل دفعة فعلية أو مشروع ممول، ولا تسجلها مرة ثانية كمصروف تربية.</p>
+                <label>نوع السند</label>
+                <select class="form-control" @bind="movementKind">
+                    <option value="advance">سلفة شخصية</option>
+                    <option value="obligation">التزام شخصي دفعه المالك عن الشريك</option>
+                    <option value="payout">دفعة مستحقات للشريك</option>
+                    <option value="repayment">سداد الشريك للمالك</option>
+                    <option value="capital">تحسين رأسمالي ممول بالكامل</option>
+                    <option value="opening-credit">رصيد افتتاحي لصالح الشريك</option>
+                    <option value="opening-debt">رصيد افتتاحي على الشريك</option>
+                </select>
+                <label>تاريخ العملية</label><input type="date" @bind="movementDate" />
+                <label>@(movementKind=="capital"?"إجمالي تكلفة التطوير":"المبلغ")</label><InputNumber @bind-Value="movementAmount" />
+                @if(movementKind=="capital"){
+                    <label>ما دفعه الشريك من أمواله الخاصة</label><InputNumber @bind-Value="partnerFunded" />
+                    <p>حصة المالك من التكلفة: @M(FarmSettlement.Money(movementAmount*policy.OwnerPercent/100))</p>
+                    <p>حصة الشريك من التكلفة: @M(movementAmount-FarmSettlement.Money(movementAmount*policy.OwnerPercent/100))</p>
+                    <p>باقي تمويل المشروع مفترض من أموال المالك الخاصة.</p>
+                }
+                <label>البيان التفصيلي</label><input class="form-control" maxlength="200" @bind="movementMemo" />
+                <label>رقم السند / مرجع الإثبات (فريد للمزرعة)</label><input class="form-control" maxlength="80" @bind="movementRef" />
+                <label>مصدر التمويل / جهة الاستلام</label><input class="form-control" maxlength="120" @bind="movementSource" />
+                <button class="btn primary" disabled="@busy" @onclick="SaveMovement">حفظ السند</button>
+            </details>
             <label>دورية التقرير</label>
             <select class="form-control" @bind="periodType">
                 <option value="day">يومي</option><option value="month">شهري</option><option value="year">سنوي</option><option value="range">فترة مخصصة</option>
@@ -54,7 +80,22 @@ else
             <div class="stat-card"><span>استحقاق الشريك قبل المقاصة</span><strong>@M(rows.Sum(x=>x.PartnerRight))</strong></div>
         </div>
         <p>الرصيد الافتتاحي للخسائر: @M(opening) · الخسائر المضافة: @M(newLoss)</p>
-        <p>النتائج محسوبة من المستندات الحالية وليست إقفالًا نهائيًا. السلف والتطوير الرأسمالي خارج هذا التقرير. لا توزع مبالغ نقدية دون التحقق من التحصيل.</p>
+        <p>النتائج محسوبة من المستندات الحالية وليست إقفالًا نهائيًا. لا توزع مبالغ نقدية دون التحقق من التحصيل.</p>
+        <h2>كشف الحساب الجاري للشريك والمقاصة</h2>
+        <p>الرصيد الافتتاحي: @BalanceText(partnerOpening)</p>
+        @foreach(var entry in partnerRows){
+            <article class="data-card"><div>
+                <small>@entry.Day.ToString("yyyy/MM/dd") — @entry.Reference</small>
+                <strong>@entry.Memo</strong>
+                @if(entry.Movement is not null){
+                    <div>المبلغ الأصلي: @M(entry.Movement.Amount) — المصدر: @entry.Movement.FundingSource</div>
+                    @if(entry.Movement.Kind=="capital"){<div>تمويل الشريك: @M(entry.Movement.PartnerFunded) — تكلفة الشريك حسب الملكية: @M(entry.Movement.Amount-FarmSettlement.Money(entry.Movement.Amount*policy!.OwnerPercent/100))</div>}
+                }
+                <div>أثر الحركة: @M(entry.Effect) — الرصيد: @BalanceText(entry.Balance)</div>
+            </div></article>
+        }
+        <p><strong>الرصيد الختامي: @BalanceText(partnerClosing)</strong></p>
+        <p>المقاصة حسابية وفق الاتفاق، ولا تعتبر سند قبض أو صرف. تمويل التطوير من الأموال الخاصة وليس مصروف بيع.</p>
         @foreach(var row in rows)
         {
             <article class="data-card">
@@ -73,7 +114,11 @@ else
     private FarmSettlementPolicy? policy;
     private DateTime startDate=DateTime.Today,anchor=DateTime.Today,endDate=DateTime.Today,from,to;
     private int own=100,share=0;
-    private decimal initialLoss,opening,newLoss,closing;
+    private decimal initialLoss,opening,newLoss,closing,partnerOpening,partnerClosing,movementAmount,partnerFunded;
+    private DateTime movementDate=DateTime.Today;
+    private string movementKind="advance",movementMemo="",movementRef="",movementSource="";
+    private List<PartnerEntry> partnerRows=[],allPartner=[];
+    private static string BalanceText(decimal a)=>a==0?"صفر":(a>0?"له ":"عليه ")+M(Math.Abs(a));
     private string periodType="day",message="";
     private bool loaded,busy;
     private List<SettlementLine> rows=[];
@@ -100,6 +145,27 @@ else
             await db.InsertAsync(p);policy=p;message="تم اعتماد الإعدادات.";
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
+    private async Task SaveMovement(){
+        if(busy||!Session.CanRecordPayments||policy is null)return;
+        if(movementAmount<=0||movementAmount!=FarmSettlement.Money(movementAmount)||movementDate.Date<policy.StartDate.Date||
+            movementDate.Date>DateTime.Today||string.IsNullOrWhiteSpace(movementMemo)||string.IsNullOrWhiteSpace(movementRef)||string.IsNullOrWhiteSpace(movementSource)||
+            (movementKind=="capital"&&(partnerFunded<0||partnerFunded>movementAmount||partnerFunded!=FarmSettlement.Money(partnerFunded)))){
+            message="راجع التاريخ والمبلغ والبيان والسند ومصدر التمويل.";return;
+        }
+        busy=true;message="";
+        try{
+            var db=await Database.GetAsync();await db.CreateTableAsync<FarmPartnerMovement>();
+            var existing=(await db.Table<FarmPartnerMovement>().ToListAsync()).Where(x=>x.FarmId==farmId).ToList();
+            if(existing.Any(x=>x.Reference.Equals(movementRef.Trim(),StringComparison.OrdinalIgnoreCase)))throw new InvalidOperationException("رقم السند مستخدم من قبل.");
+            if(movementKind.StartsWith("opening")&&(movementDate.Date!=policy.StartDate.Date||existing.Any(x=>x.Kind.StartsWith("opening"))))
+                throw new InvalidOperationException("الرصيد الافتتاحي يسجل مرة واحدة في تاريخ بداية التصفية.");
+            var row=new FarmPartnerMovement{FarmId=farmId,Day=movementDate.Date,Kind=movementKind,Amount=movementAmount,
+                PartnerFunded=movementKind=="capital"?partnerFunded:0,Memo=movementMemo.Trim(),Reference=movementRef.Trim(),
+                FundingSource=movementSource.Trim(),UserId=Session.CurrentUser!.Id};
+            await db.InsertAsync(row);loaded=false;movementAmount=0;partnerFunded=0;movementMemo="";movementRef="";movementSource="";
+            message="تم تسجيل السند في الحساب الجاري، دون تحميله على رأس البيع.";
+        }catch(Exception ex){message=ex.Message;}finally{busy=false;}
+    }
     private async Task<bool> Refresh(){
         loaded=false;message="";
         if(!Session.CanRecordPayments||policy is null)return false;
@@ -119,6 +185,12 @@ else
                 +all.Where(x=>x.Invoice.InvoiceDate.Date<from).Sum(lossOnInvoice)-all.Where(x=>x.Invoice.InvoiceDate.Date<from).Sum(x=>x.Recovery));
             newLoss=FarmSettlement.Money(costs.Where(c=>c.ExpenseDate.Date>=from).Sum(c=>Math.Max(0,c.Amount))+rows.Sum(lossOnInvoice));
             closing=FarmSettlement.Money(opening+newLoss-rows.Sum(x=>x.Recovery));
+            await db.CreateTableAsync<FarmPartnerMovement>();
+            var movements=(await db.Table<FarmPartnerMovement>().ToListAsync()).Where(x=>x.FarmId==farmId&&x.Day.Date<=to);
+            allPartner=PartnerSettlement.Calculate(all,movements,policy);
+            partnerOpening=allPartner.LastOrDefault(x=>x.Day<from)?.Balance??0;
+            partnerRows=allPartner.Where(x=>x.Day>=from).ToList();
+            partnerClosing=allPartner.LastOrDefault()?.Balance??0;
             loaded=true;return true;
         }catch(Exception ex){message=ex.Message;return false;}
     }
@@ -126,7 +198,7 @@ else
     private async Task Export(){
         if(busy)return;busy=true;
         try{if(!await Refresh()||policy is null)return;
-            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,from,to,rows,policy,opening,newLoss,closing);
+            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,from,to,rows,policy,opening,newLoss,closing,false,partnerRows,partnerOpening,partnerClosing);
             await Pdf.SharePdfAsync(path,"التقرير المحاسبي التحليلي");
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
@@ -134,7 +206,13 @@ else
         if(busy||policy is null||!Session.CanRecordPayments)return;busy=true;
         try{
             var date=row.Invoice.InvoiceDate.Date;
-            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,date,date,new[]{row},policy,row.Opening,0,row.Closing,true);
+            var idx=allPartner.FindIndex(x=>x.InvoiceId==row.Invoice.Id);
+            if(idx<0)throw new InvalidOperationException("تعذر مطابقة الفاتورة مع الحساب الجاري.");
+            var previous=allPartner.FindLastIndex(idx-1<0?0:idx-1,x=>x.InvoiceId!=0 && x.InvoiceId!=row.Invoice.Id);
+            if(idx==0)previous=-1;
+            var related=allPartner.Skip(previous+1).Take(idx-previous).ToList();
+            var previousBalance=previous>=0?allPartner[previous].Balance:0;
+            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,date,date,new[]{row},policy,row.Opening,0,row.Closing,true,related,previousBalance,allPartner[idx].Balance);
             await Pdf.SharePdfAsync(path,"فاتورة تحليلية");
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
