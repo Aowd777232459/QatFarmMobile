@@ -1,0 +1,175 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Security.Cryptography;
+using Microsoft.Maui.Storage;
+using SQLite;
+#if ANDROID
+using Android.Content;
+using Android.Provider;
+#endif
+
+namespace QatFarm.Mobile.Services;
+
+// A transactional outbox: triggers run in the same SQLite transaction as each
+// financial mutation. A failed or rolled-back transaction cannot reach the archive.
+public sealed class ArchiveEvent
+{
+    public string EventId { get; set; }="";
+    public string TableName { get; set; }="";
+    public string ActionName { get; set; }="";
+    public string OccurredUtc { get; set; }="";
+    public string? OldJson { get; set; }
+    public string? NewJson { get; set; }
+}
+public static class LocalArchive
+{
+    private const string Folder="Download/QatFarmArchive/";
+    private const string EnabledKey="QatFarmArchiveEnabled";
+    private static readonly SemaphoreSlim ExportGate=new(1,1);
+    private static readonly Dictionary<string,(long Size,long Time)> SeenPdf=new();
+    public static bool Enabled { get=>Preferences.Default.Get(EnabledKey,false); set=>Preferences.Default.Set(EnabledKey,value); }
+    public static string LastError { get; private set; }="";
+    public static string LastSuccess { get; private set; }="";
+    // Never export user credentials, settings/tokens, or generic audit JSON.
+    private static readonly Dictionary<string,string> Tables=new()
+    {
+        ["Farms"]="المزارع",["Customers"]="العملاء",["Creditors"]="الدائنون",
+        ["CultivationExpenseTypes"]="أنواع مصروفات التربية",["CultivationExpenses"]="خسائر التربية",
+        ["CultivationDebtPayments"]="سداد ديون التربية",["QatTypes"]="الأصناف",
+        ["DailyExpenseTypes"]="أنواع مصروفات البيع",["SalesInvoices"]="فواتير المبيعات",
+        ["SalesInvoiceItems"]="بنود الفاتورة",["InvoiceExpenses"]="مصروفات الفاتورة",
+        ["CustomerPayments"]="سندات التحصيل",["LedgerVouchers"]="القيود المحاسبية",
+        ["FarmSettlementPolicies"]="إعدادات التصفية",["FarmPartnerMovements"]="الحساب الجاري والتطوير"
+    };
+    private static string Q(string s)=>"\""+s.Replace("\"","\"\"")+"\"";
+    private static string L(string s)=>"'"+s.Replace("'","''")+"'";
+    public static async Task InstallAsync(SQLiteAsyncConnection db)
+    {
+        // All identifiers come from a fixed allow-list and the local table schema.
+        await db.RunInTransactionAsync(c=>{
+            c.Execute("CREATE TABLE IF NOT EXISTS ArchiveEvents (EventId TEXT PRIMARY KEY,TableName TEXT NOT NULL,ActionName TEXT NOT NULL,OccurredUtc TEXT NOT NULL,OldJson TEXT,NewJson TEXT)");
+            c.Execute("CREATE TABLE IF NOT EXISTS ArchiveSeeded (TableName TEXT PRIMARY KEY)");
+            foreach(var table in Tables.Keys)
+            {
+                if(c.ExecuteScalar<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",table)==0)continue;
+                var cols=c.GetTableInfo(table).Select(x=>x.Name).ToList();
+                if(cols.Count==0)continue;
+                string Json(string prefix)=>"json_object("+string.Join(",",cols.Select(x=>L(x)+","+prefix+Q(x)))+")";
+                string Insert(string action,string oldValue,string newValue)=>
+                    "INSERT INTO ArchiveEvents VALUES(lower(hex(randomblob(16))),"+L(table)+","+L(action)+",strftime('%Y-%m-%dT%H:%M:%fZ','now'),"+oldValue+","+newValue+")";
+                foreach(var op in new[]{"INSERT","UPDATE","DELETE"})
+                {
+                    var trigger=Q("Archive_"+table+"_"+op);
+                    c.Execute("DROP TRIGGER IF EXISTS "+trigger);
+                    c.Execute("CREATE TRIGGER "+trigger+" AFTER "+op+" ON "+Q(table)+" BEGIN "+
+                        Insert(op,op=="INSERT"?"NULL":Json("OLD."),op=="DELETE"?"NULL":Json("NEW."))+"; END");
+                }
+                if(c.ExecuteScalar<int>("SELECT COUNT(*) FROM ArchiveSeeded WHERE TableName=?",table)==0)
+                {
+                    c.Execute("INSERT INTO ArchiveEvents SELECT lower(hex(randomblob(16))),"+L(table)+",'SNAPSHOT',strftime('%Y-%m-%dT%H:%M:%fZ','now'),NULL,"+Json("")+" FROM "+Q(table));
+                    c.Execute("INSERT INTO ArchiveSeeded VALUES(?)",table);
+                }
+            }
+        });
+    }
+    public static async Task RunAsync(SQLiteAsyncConnection db,CancellationToken token)
+    {
+        while(!token.IsCancellationRequested)
+        {
+            try{await FlushAsync(db,token);}
+            catch(OperationCanceledException) when(token.IsCancellationRequested){break;}
+            catch(Exception ex){LastError=ex.Message;}
+            try{await Task.Delay(TimeSpan.FromSeconds(15),token);}
+            catch(OperationCanceledException){break;}
+        }
+    }
+    public static async Task<int> PendingAsync(SQLiteAsyncConnection db)=>
+        await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM ArchiveEvents");
+    public static async Task FlushAsync(SQLiteAsyncConnection db,CancellationToken token=default)
+    {
+        if(!Enabled)return;
+        await ExportGate.WaitAsync(token);
+        try
+        {
+            await WriteAsync("README.txt","text/plain","",Encoding.UTF8.GetBytes(
+                "أرشيف محاسبة المزرعة — ملفات العمليات بصيغة HTML، والفواتير والتقارير المولدة بصيغة PDF. الأرشيف ليس قاعدة استعادة. احتفظ بنسخة احتياطية مستقلة. يحتوي بيانات مالية وشخصية؛ احمِ الوصول إليه."));
+            var batch=await db.QueryAsync<ArchiveEvent>("SELECT * FROM ArchiveEvents ORDER BY rowid LIMIT 200");
+            foreach(var e in batch)
+            {
+                token.ThrowIfCancellationRequested();
+                var stamp=e.OccurredUtc.Replace(":","").Replace(".","").Replace("-","");
+                var filename=stamp+"-"+e.TableName+"-"+e.EventId+".html";
+                await WriteAsync(filename,"text/html","Operations/",Encoding.UTF8.GetBytes(Render(e)));
+                // Remove only after a successful, published write. Deterministic names
+                // allow retries if the process dies between publication and deletion.
+                await db.ExecuteAsync("DELETE FROM ArchiveEvents WHERE EventId=?",e.EventId);
+            }
+            foreach(var file in Directory.EnumerateFiles(FileSystem.CacheDirectory,"*.pdf",SearchOption.TopDirectoryOnly))
+            {
+                token.ThrowIfCancellationRequested();
+                var name=Path.GetFileName(file);
+                if(!new[]{"Invoice-","Invoices-","Cultivation-","Analytical-"}.Any(p=>name.StartsWith(p,StringComparison.Ordinal)))continue;
+                var info=new FileInfo(file);var signature=(info.Length,info.LastWriteTimeUtc.Ticks);
+                if(SeenPdf.TryGetValue(file,out var seen)&&seen==signature)continue;
+                var bytes=await File.ReadAllBytesAsync(file,token);
+                if(bytes.Length<10||!Encoding.ASCII.GetString(bytes,0,5).Equals("%PDF-")||
+                    !Encoding.ASCII.GetString(bytes,Math.Max(0,bytes.Length-1024),Math.Min(1024,bytes.Length)).Contains("%%EOF"))continue;
+                var hash=Convert.ToHexString(SHA256.HashData(bytes)).Substring(0,16);
+                var safe=new string(Path.GetFileNameWithoutExtension(name).Select(ch=>char.IsLetterOrDigit(ch)||ch=='-'||ch=='_'?ch:'_').Take(100).ToArray());
+                await WriteAsync(safe+"-"+hash+".pdf","application/pdf","PDF/",bytes);
+                SeenPdf[file]=signature;
+            }
+            LastError="";LastSuccess=DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss");
+        }
+        catch(Exception ex){LastError=ex.Message;throw;}
+        finally{ExportGate.Release();}
+    }
+    private static string H(string? s)=>WebUtility.HtmlEncode(s??"");
+    private static string Render(ArchiveEvent e)
+    {
+        var label=Tables.GetValueOrDefault(e.TableName,e.TableName);
+        var action=e.ActionName switch{"INSERT"=>"إضافة","UPDATE"=>"تعديل","DELETE"=>"حذف","SNAPSHOT"=>"رصيد البيانات عند تفعيل السجل",_=>e.ActionName};
+        string Section(string title,string? json)
+        {
+            if(json is null)return "";
+            using var doc=JsonDocument.Parse(json);
+            var b=new StringBuilder("<h2>"+title+"</h2><table>");
+            foreach(var field in doc.RootElement.EnumerateObject())
+                b.Append("<tr><th>").Append(H(field.Name)).Append("</th><td>").Append(H(field.Value.ToString())).Append("</td></tr>");
+            return b.Append("</table>").ToString();
+        }
+        return "<!doctype html><html lang='ar' dir='rtl'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"+
+            "<title>سجل العملية</title><style>body{font:16px sans-serif;margin:20px;color:#344952}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:9px;text-align:right;overflow-wrap:anywhere}th{background:#f2eee4}</style>"+
+            "<h1>"+H(label)+" — "+H(action)+"</h1><p>معرف العملية: "+H(e.EventId)+"</p><p>التاريخ (UTC): "+H(e.OccurredUtc)+"</p>"+
+            Section("البيانات السابقة",e.OldJson)+Section("البيانات بعد العملية",e.NewJson)+"</html>";
+    }
+    private static async Task WriteAsync(string name,string mime,string subfolder,byte[] bytes)
+    {
+#if ANDROID
+        if(!OperatingSystem.IsAndroidVersionAtLeast(29))throw new PlatformNotSupportedException("يتطلب الأرشيف العام Android 10 أو أحدث.");
+        var resolver=Android.App.Application.Context.ContentResolver!;
+        var collection=MediaStore.Downloads.ExternalContentUri!;
+        var relative=Folder+subfolder;
+        using(var cursor=resolver.Query(collection,new[]{"_id","is_pending"},"_display_name=? AND relative_path=?",new[]{name,relative},null))
+        {
+            if(cursor is not null&&cursor.MoveToFirst()){
+                if(cursor.GetInt(1)==0)return;
+                var stale=ContentUris.WithAppendedId(collection,cursor.GetLong(0));
+                resolver.Delete(stale,null,null);
+            }
+        }
+        using var values=new ContentValues();
+        values.Put("_display_name",name);values.Put("mime_type",mime);values.Put("relative_path",relative);values.Put("is_pending",1);
+        var uri=resolver.Insert(collection,values)??throw new IOException("تعذر إنشاء ملف الأرشيف.");
+        try{
+            using(var stream=resolver.OpenOutputStream(uri,"w")??throw new IOException("تعذر فتح الملف.")){await stream.WriteAsync(bytes);await stream.FlushAsync();}
+            using var done=new ContentValues();done.Put("is_pending",0);
+            if(resolver.Update(uri,done,null,null)!=1)throw new IOException("تعذر إتاحة الملف.");
+        }catch{resolver.Delete(uri,null,null);throw;}
+#else
+        await Task.CompletedTask;
+        throw new PlatformNotSupportedException();
+#endif
+    }
+}
