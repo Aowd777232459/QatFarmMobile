@@ -15,7 +15,7 @@ public static class AnalyticalPdf
 {
     public static async Task<string> CreateAsync(QatFarmService service, string farmName,
         DateTime from, DateTime to, IReadOnlyList<SettlementLine> rows, FarmSettlementPolicy policy,
-        decimal opening, decimal newLoss, decimal closing, bool single=false)
+        decimal opening, decimal newLoss, decimal closing, bool single=false, IReadOnlyList<PartnerEntry>? partnerEntries=null, decimal partnerOpening=0, decimal partnerClosing=0)
     {
 #if ANDROID
         using var doc=new PdfDocument();
@@ -104,8 +104,35 @@ public static class AnalyticalPdf
             Amount("استحقاق الشريك",row.PartnerRight);
             Line("الذمم المدينة والتحصيل (الوضع الحالي للفاتورة)",true);
             Amount("المبلغ المحصل",i.AmountPaid);Amount("الرصيد المستحق على العميل",i.AmountDue);
-            Line("الاستحقاق المحاسبي لا يعني توفر النقدية. الحسابات الشخصية والتطوير ليست ضمن هذه التصفية.");
+            Line("الاستحقاق المحاسبي لا يعني توفر النقدية. لا تخصم السلف والتحسينات من إيراد البيع.");
             Line("توقيع المحاسب: ..................     توقيع المراجع: ..................");
+        }
+        if(partnerEntries is not null)
+        {
+            NewPage();
+            Line("كشف الحساب الجاري للشريك وتسوية الالتزامات",true);
+            Line("رصيد موجب لصالح الشريك؛ رصيد سالب دين على الشريك.");
+            Amount("الرصيد الافتتاحي",partnerOpening);
+            foreach(var entry in partnerEntries){
+                Line(entry.Day.ToString("yyyy/MM/dd")+" — "+entry.Reference,true);
+                Line(entry.Memo);
+                if(entry.Movement is { } movement){
+                    Amount("المبلغ الأصلي",movement.Amount);
+                    Line("مصدر التمويل / المستفيد: "+movement.FundingSource);
+                    if(movement.Kind=="capital"){
+                        Amount("تمويل الشريك من أمواله",movement.PartnerFunded);
+                        Amount("تمويل المالك من أمواله",movement.Amount-movement.PartnerFunded);
+                        Amount("حصة المالك حسب الملكية الأصلية",FarmSettlement.Money(movement.Amount*policy.OwnerPercent/100));
+                        Amount("حصة الشريك حسب الملكية الأصلية",movement.Amount-FarmSettlement.Money(movement.Amount*policy.OwnerPercent/100));
+                        Line("تحسين رأسمالي؛ لا يخصم من رأس البيع.");
+                    }else if(movement.Kind!="repayment")Line("حركة في حساب الشريك فقط وليست من مصروفات المزرعة.");
+                }
+                Amount("أثر الحركة على حساب الشريك",entry.Effect);
+                Amount("الرصيد بعد الحركة",entry.Balance);
+            }
+            Amount(partnerClosing<0?"الرصيد المدين المرحل على الشريك":"الرصيد المتبقي لصالح الشريك",Math.Abs(partnerClosing));
+            Line("المقاصة حسابية حسب الاتفاق؛ لا تثبت دفعًا نقديًا. السندات مرتبطة بمراجعها ولا تحمل على مصروفات البيع.");
+            Line("توقيع المالك: ..................     توقيع الشريك: ..................");
         }
         doc.FinishPage(page!);
         var path=Path.Combine(FileSystem.CacheDirectory,$"Analytical-{policy.FarmId}-{from:yyyyMMdd}-{to:yyyyMMdd}-{Guid.NewGuid():N}.pdf");
