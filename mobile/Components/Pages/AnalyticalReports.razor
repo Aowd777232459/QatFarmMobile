@@ -1,0 +1,141 @@
+@page "/analytical-reports"
+@inject QatFarm.Mobile.Data.MobileDb Database
+@inject QatFarmService Service
+@inject MobilePdfService Pdf
+@inject AppSession Session
+
+<h1>التقارير المحاسبية التحليلية</h1>
+@if(!Session.CanRecordPayments){<p>هذه الصفحة للمدير والمحاسب.</p>}
+else
+{
+    <div class="panel">
+        <label>المزرعة</label>
+        <select class="form-control" value="@farmId" @onchange="ChangeFarm">
+            <option value="0">اختر المزرعة</option>
+            @foreach(var f in farms){<option value="@f.Id">@f.Name</option>}
+        </select>
+        @if(farmId>0 && policy is null)
+        {
+            <h2>إعداد التصفية لأول مرة</h2>
+            <p>اختر تاريخ بداية التصفية، وأدخل خسائر التربية غير المستردة قبل هذا التاريخ فقط. لا تدخل خسائر مسجلة بعده مرة أخرى. لا تعدل هذه النسب بعد بدء التصفية.</p>
+            <label>بداية التصفية</label><input type="date" @bind="startDate" />
+            <label>نسبة الملكية الخاصة % (عدد صحيح)</label><InputNumber @bind-Value="own" />
+            <label>نسبة حق المناصفة من حصة الشريك % (عدد صحيح)</label><InputNumber @bind-Value="share" />
+            <label>رصيد خسائر التربية الافتتاحي</label><InputNumber @bind-Value="initialLoss" />
+            <button class="btn primary" disabled="@busy" @onclick="SavePolicy">اعتماد إعدادات التصفية</button>
+        }
+        @if(policy is not null)
+        {
+            <p>بداية التصفية @policy.StartDate.ToString("yyyy/MM/dd") · الملكية الخاصة @policy.OwnerPercent% · المناصفة من حصة الشريك @policy.ShareOfPartnerPercent%</p>
+            <p>الرصيد الافتتاحي للخسائر: @M(policy.OpeningLoss)</p>
+            <label>دورية التقرير</label>
+            <select class="form-control" @bind="periodType">
+                <option value="day">يومي</option><option value="month">شهري</option><option value="year">سنوي</option><option value="range">فترة مخصصة</option>
+            </select>
+            <label>التاريخ المرجعي / بداية الفترة</label><input type="date" @bind="anchor" />
+            @if(periodType=="range"){<label>نهاية الفترة</label><input type="date" @bind="endDate" />}
+            <div class="actions">
+                <button class="btn" disabled="@busy" @onclick="Load">عرض التقرير</button>
+                <button class="btn primary" disabled="@busy" @onclick="Export">تصدير PDF بالتفاصيل</button>
+            </div>
+        }
+        @if(!string.IsNullOrEmpty(message)){<p role="status">@message</p>}
+    </div>
+    @if(loaded)
+    {
+        <h2>ملخص الفترة @from.ToString("yyyy/MM/dd") — @to.ToString("yyyy/MM/dd")</h2>
+        <div class="stat-grid">
+            <div class="stat-card"><span>إجمالي إيرادات المبيعات</span><strong>@M(rows.Sum(x=>x.Invoice.GrossAmount))</strong></div>
+            <div class="stat-card"><span>خسائر مستردة</span><strong>@M(rows.Sum(x=>x.Recovery))</strong></div>
+            <div class="stat-card"><span>خسائر مرحلة</span><strong>@M(closing)</strong></div>
+            <div class="stat-card"><span>صافي العائد القابل للتوزيع</span><strong>@M(rows.Sum(x=>x.Distributable))</strong></div>
+            <div class="stat-card"><span>استحقاق الملكية الخاصة</span><strong>@M(rows.Sum(x=>x.PrivateRight))</strong></div>
+            <div class="stat-card"><span>استحقاق حق المناصفة</span><strong>@M(rows.Sum(x=>x.HalfRight))</strong></div>
+            <div class="stat-card"><span>استحقاق الشريك قبل المقاصة</span><strong>@M(rows.Sum(x=>x.PartnerRight))</strong></div>
+        </div>
+        <p>الرصيد الافتتاحي للخسائر: @M(opening) · الخسائر المضافة: @M(newLoss)</p>
+        <p>النتائج محسوبة من المستندات الحالية وليست إقفالًا نهائيًا. السلف والتطوير الرأسمالي خارج هذا التقرير. لا توزع مبالغ نقدية دون التحقق من التحصيل.</p>
+        @foreach(var row in rows)
+        {
+            <article class="data-card">
+                <div><strong>@row.Invoice.InvoiceNumber</strong><small>@row.Invoice.InvoiceDate.ToString("yyyy/MM/dd")</small>
+                <div>العائد القابل للتوزيع: @M(row.Distributable)</div>
+                <div>الخسائر المستردة: @M(row.Recovery) · المرحلة: @M(row.Closing)</div>
+                <button class="btn small" disabled="@busy" @onclick="()=>ExportOne(row)">فاتورة تحليلية PDF</button></div>
+            </article>
+        }
+        @if(rows.Count==0){<p>لا توجد فواتير مرحلة في هذه الفترة.</p>}
+    }
+}
+@code {
+    private List<Farm> farms=[];
+    private long farmId;
+    private FarmSettlementPolicy? policy;
+    private DateTime startDate=DateTime.Today,anchor=DateTime.Today,endDate=DateTime.Today,from,to;
+    private int own=100,share=0;
+    private decimal initialLoss,opening,newLoss,closing;
+    private string periodType="day",message="";
+    private bool loaded,busy;
+    private List<SettlementLine> rows=[];
+    private static string M(decimal amount)=>amount.ToString("N2")+" — "+FarmSettlement.Words(amount);
+    protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments)farms=await Service.GetFarmsAsync(true);}
+    private async Task ChangeFarm(ChangeEventArgs e){
+        if(busy)return;
+        loaded=false;policy=null;message="";
+        long.TryParse(e.Value?.ToString(),out farmId);
+        if(farmId==0||!Session.CanRecordPayments)return;
+        try{
+            var db=await Database.GetAsync();
+            await db.CreateTableAsync<FarmSettlementPolicy>();
+            policy=await db.FindAsync<FarmSettlementPolicy>(farmId);
+        }catch(Exception ex){message=ex.Message;}
+    }
+    private async Task SavePolicy(){
+        if(busy||!Session.CanRecordPayments||farmId==0||policy is not null)return;
+        if(own<0||own>100||share<0||share>100||initialLoss<0||initialLoss!=FarmSettlement.Money(initialLoss)||startDate.Date>DateTime.Today){message="راجع تاريخ البداية والنسب والمبلغ.";return;}
+        busy=true;message="";
+        try{
+            var db=await Database.GetAsync();await db.CreateTableAsync<FarmSettlementPolicy>();
+            var p=new FarmSettlementPolicy{FarmId=farmId,OwnerPercent=own,ShareOfPartnerPercent=share,StartDate=startDate.Date,OpeningLoss=initialLoss};
+            await db.InsertAsync(p);policy=p;message="تم اعتماد الإعدادات.";
+        }catch(Exception ex){message=ex.Message;}finally{busy=false;}
+    }
+    private async Task<bool> Refresh(){
+        loaded=false;message="";
+        if(!Session.CanRecordPayments||policy is null)return false;
+        try{
+            from=periodType=="month"?new DateTime(anchor.Year,anchor.Month,1):periodType=="year"?new DateTime(anchor.Year,1,1):anchor.Date;
+            to=periodType=="month"?from.AddMonths(1).AddDays(-1):periodType=="year"?from.AddYears(1).AddDays(-1):periodType=="range"?endDate.Date:from;
+            if(to<from)throw new InvalidOperationException("نهاية الفترة تسبق البداية.");
+            if(to<policy.StartDate.Date)throw new InvalidOperationException("الفترة تسبق تاريخ بدء التصفية.");
+            if(from<policy.StartDate.Date)from=policy.StartDate.Date;
+            var db=await Database.GetAsync();
+            var invoices=(await db.Table<SalesInvoice>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.Status==InvoiceStatus.Posted&&x.InvoiceDate.Date>=policy.StartDate.Date&&x.InvoiceDate.Date<=to).ToList();
+            var costs=(await db.Table<CultivationExpense>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.ExpenseDate.Date>=policy.StartDate.Date&&x.ExpenseDate.Date<=to).ToList();
+            var all=FarmSettlement.Calculate(invoices,costs,policy);
+            rows=all.Where(x=>x.Invoice.InvoiceDate.Date>=from).ToList();
+            decimal lossOnInvoice(SettlementLine x)=>Math.Max(0,FarmSettlement.Money(x.Invoice.TotalExpenses+x.Invoice.ZakatAmount-x.Invoice.GrossAmount));
+            opening=FarmSettlement.Money(policy.OpeningLoss+costs.Where(c=>c.ExpenseDate.Date<from).Sum(c=>Math.Max(0,c.Amount))
+                +all.Where(x=>x.Invoice.InvoiceDate.Date<from).Sum(lossOnInvoice)-all.Where(x=>x.Invoice.InvoiceDate.Date<from).Sum(x=>x.Recovery));
+            newLoss=FarmSettlement.Money(costs.Where(c=>c.ExpenseDate.Date>=from).Sum(c=>Math.Max(0,c.Amount))+rows.Sum(lossOnInvoice));
+            closing=FarmSettlement.Money(opening+newLoss-rows.Sum(x=>x.Recovery));
+            loaded=true;return true;
+        }catch(Exception ex){message=ex.Message;return false;}
+    }
+    private async Task Load(){if(busy)return;busy=true;try{await Refresh();}finally{busy=false;}}
+    private async Task Export(){
+        if(busy)return;busy=true;
+        try{if(!await Refresh()||policy is null)return;
+            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,from,to,rows,policy,opening,newLoss,closing);
+            await Pdf.SharePdfAsync(path,"التقرير المحاسبي التحليلي");
+        }catch(Exception ex){message=ex.Message;}finally{busy=false;}
+    }
+    private async Task ExportOne(SettlementLine row){
+        if(busy||policy is null||!Session.CanRecordPayments)return;busy=true;
+        try{
+            var date=row.Invoice.InvoiceDate.Date;
+            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,date,date,new[]{row},policy,row.Opening,0,row.Closing,true);
+            await Pdf.SharePdfAsync(path,"فاتورة تحليلية");
+        }catch(Exception ex){message=ex.Message;}finally{busy=false;}
+    }
+}
