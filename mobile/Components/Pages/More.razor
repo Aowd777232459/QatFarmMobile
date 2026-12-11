@@ -5,7 +5,8 @@
  <a href="/farms"><span>المزارع</span></a>
  <a href="/creditors"><span>الدائنون</span></a>
  <a href="/zakat"><span>الزكاة</span></a>
- <a href="/reports"><span>التقارير</span></a>
+ <a href="/reports"><span>التقارير الأصلية</span></a>
+ @if(Session.CanRecordPayments) { <a href="/analytical-reports"><span>التقارير المحاسبية التحليلية PDF</span></a> }
  @if(Session.CanRecordPayments) { <a href="/accounting"><span>المحاسبة العامة</span></a> }
  <a href="/settings"><span>الإعدادات والنسخ</span></a>
  @if(Session.IsAdmin)
