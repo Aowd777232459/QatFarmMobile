@@ -8,13 +8,13 @@ else
 {
     <div class="panel">
         <p>مجلد التنزيلات ← QatFarmArchive</p>
-        <p>Operations: ملفات HTML تتضمن بيانات العملية السابقة واللاحقة. PDF: نسخ الفواتير والتقارير التي تم توليدها في التطبيق.</p>
+        <p>Operations: ملفات HTML تتضمن بيانات العملية السابقة واللاحقة. Invoices: نسخ الفواتير الكاملة بصيغة HTML. PDF: نسخ الفواتير والتقارير التي تم توليدها في التطبيق.</p>
         <p>قد تتضمن الملفات بيانات مالية وأسماء وأرقام هواتف. يمكن قراءتها من تطبيق ملفاتي خارج التطبيق، ولا تشمل كلمات المرور. احفظها في مكان آمن.</p>
-        <label><input type="checkbox" checked="@LocalArchive.Enabled" @onchange="Toggle" disabled="@busy" /> تفعيل التصدير المحلي التلقائي</label>
+        <label><input type="checkbox" checked="@QatFarm.Mobile.Services.LocalArchive.Enabled" @onchange="Toggle" disabled="@busy" /> تفعيل التصدير المحلي التلقائي</label>
         <p>عمليات بانتظار التصدير: @pending</p>
-        <p>آخر تصدير: @LocalArchive.LastSuccess</p>
-        @if(!string.IsNullOrWhiteSpace(LocalArchive.LastError)){<p role="alert">تعذر التصدير: @LocalArchive.LastError</p>}
-        <button class="btn primary" disabled="@(busy||!LocalArchive.Enabled)" @onclick="Flush">حفظ العمليات والملفات الآن</button>
+        <p>آخر تصدير: @QatFarm.Mobile.Services.LocalArchive.LastSuccess</p>
+        @if(!string.IsNullOrWhiteSpace(QatFarm.Mobile.Services.LocalArchive.LastError)){<p role="alert">تعذر التصدير: @QatFarm.Mobile.Services.LocalArchive.LastError</p>}
+        <button class="btn primary" disabled="@(busy||!QatFarm.Mobile.Services.LocalArchive.Enabled)" @onclick="Flush">حفظ العمليات والملفات الآن</button>
         <button class="btn" disabled="@busy" @onclick="Refresh">تحديث الحالة</button>
         <p role="status">@message</p>
         <p>التصدير يعمل أثناء تشغيل التطبيق، وتبقى العمليات غير المصدرة في قاعدة البيانات حتى التشغيل التالي. هذا الأرشيف ليس بديلًا عن النسخ الاحتياطي والاستعادة.</p>
@@ -27,19 +27,19 @@ else
     protected override async Task OnInitializedAsync(){if(Session.IsAdmin)await Refresh();}
     private async Task Refresh(){
         if(!Session.IsAdmin)return;
-        try{pending=await LocalArchive.PendingAsync(await Database.GetAsync());}
+        try{pending=await QatFarm.Mobile.Services.LocalArchive.PendingAsync(await Database.GetAsync());}
         catch(Exception ex){message=ex.Message;}
     }
     private async Task Toggle(ChangeEventArgs e){
         if(!Session.IsAdmin||busy)return;
-        LocalArchive.Enabled=e.Value is bool v && v;
-        if(LocalArchive.Enabled)await Flush();
+        QatFarm.Mobile.Services.LocalArchive.Enabled=e.Value is bool v && v;
+        if(QatFarm.Mobile.Services.LocalArchive.Enabled)await Flush();
         else message="تم إيقاف النشر في مجلد التنزيلات. تبقى الملفات المنشورة سابقًا.";
     }
     private async Task Flush(){
-        if(!Session.IsAdmin||busy||!LocalArchive.Enabled)return;
+        if(!Session.IsAdmin||busy||!QatFarm.Mobile.Services.LocalArchive.Enabled)return;
         busy=true;message="";
-        try{await LocalArchive.FlushAsync(await Database.GetAsync());message="تم حفظ دفعة من الأرشيف. يستمر تصدير الباقي أثناء تشغيل التطبيق.";}
+        try{await QatFarm.Mobile.Services.LocalArchive.FlushAsync(await Database.GetAsync());message="تم حفظ دفعة من الأرشيف. يستمر تصدير الباقي أثناء تشغيل التطبيق.";}
         catch(Exception ex){message=ex.Message;}
         finally{busy=false;await Refresh();}
     }
