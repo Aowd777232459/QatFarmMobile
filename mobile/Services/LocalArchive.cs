@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Security.Cryptography;
 using Microsoft.Maui.Storage;
 using SQLite;
+using QatFarm.Mobile.Models;
 #if ANDROID
 using Android.Content;
 using Android.Provider;
@@ -93,18 +94,27 @@ public static class LocalArchive
         try
         {
             await WriteAsync("README.txt","text/plain","",Encoding.UTF8.GetBytes(
-                "أرشيف محاسبة المزرعة — ملفات العمليات بصيغة HTML، والفواتير والتقارير المولدة بصيغة PDF. الأرشيف ليس قاعدة استعادة. احتفظ بنسخة احتياطية مستقلة. يحتوي بيانات مالية وشخصية؛ احمِ الوصول إليه."));
+                "أرشيف محاسبة المزرعة — ملفات العمليات والفواتير بصيغة HTML، ونسخ الفواتير والتقارير المولدة بصيغة PDF. الأرشيف ليس قاعدة استعادة. احتفظ بنسخة احتياطية مستقلة. يحتوي بيانات مالية وشخصية؛ احمِ الوصول إليه."));
             var batch=await db.QueryAsync<ArchiveEvent>("SELECT * FROM ArchiveEvents ORDER BY rowid LIMIT 200");
+            var invoiceIds=new HashSet<long>();
             foreach(var e in batch)
             {
                 token.ThrowIfCancellationRequested();
                 var stamp=e.OccurredUtc.Replace(":","").Replace(".","").Replace("-","");
                 var filename=stamp+"-"+e.TableName+"-"+e.EventId+".html";
                 await WriteAsync(filename,"text/html","Operations/",Encoding.UTF8.GetBytes(Render(e)));
-                // Remove only after a successful, published write. Deterministic names
-                // allow retries if the process dies between publication and deletion.
-                await db.ExecuteAsync("DELETE FROM ArchiveEvents WHERE EventId=?",e.EventId);
+                foreach(var id in InvoiceIds(e))invoiceIds.Add(id);
             }
+            foreach(var id in invoiceIds)
+            {
+                var html=await InvoiceHtmlAsync(db,id);
+                if(html is null)continue;
+                var bytes=Encoding.UTF8.GetBytes(html);
+                var hash=Convert.ToHexString(SHA256.HashData(bytes)).Substring(0,16);
+                await WriteAsync("Invoice-"+id+"-"+hash+".html","text/html","Invoices/",bytes);
+            }
+            // Mark the batch delivered only after both event files and invoice copies succeed.
+            foreach(var e in batch)await db.ExecuteAsync("DELETE FROM ArchiveEvents WHERE EventId=?",e.EventId);
             foreach(var file in Directory.EnumerateFiles(FileSystem.CacheDirectory,"*.pdf",SearchOption.TopDirectoryOnly))
             {
                 token.ThrowIfCancellationRequested();
@@ -124,6 +134,48 @@ public static class LocalArchive
         }
         catch(Exception ex){LastError=ex.Message;throw;}
         finally{ExportGate.Release();}
+    }
+    private static IEnumerable<long> InvoiceIds(ArchiveEvent e)
+    {
+        var key=e.TableName switch{"SalesInvoices"=>"Id","SalesInvoiceItems" or "InvoiceExpenses"=>"InvoiceId","CustomerPayments"=>"SalesInvoiceId",_=>""};
+        if(key.Length==0)yield break;
+        foreach(var json in new[]{e.OldJson,e.NewJson}){
+            if(json is null)continue;
+            using var doc=JsonDocument.Parse(json);
+            if(doc.RootElement.TryGetProperty(key,out var value)&&value.ValueKind==JsonValueKind.Number&&value.TryGetInt64(out var id)&&id>0)yield return id;
+        }
+    }
+    private static async Task<string?> InvoiceHtmlAsync(SQLiteAsyncConnection db,long id)
+    {
+        string? html=null;
+        await db.RunInTransactionAsync(c=>{
+            var i=c.Find<SalesInvoice>(id);
+            if(i is null)return;
+            var farm=c.Find<Farm>(i.FarmId);
+            var customer=i.CustomerId.HasValue?c.Find<Customer>(i.CustomerId.Value):null;
+            var items=c.Table<SalesInvoiceItem>().Where(x=>x.InvoiceId==id&&!x.IsDeleted).ToList();
+            var expenses=c.Table<InvoiceExpense>().Where(x=>x.InvoiceId==id&&!x.IsDeleted).ToList();
+            var payments=c.Table<CustomerPayment>().Where(x=>x.SalesInvoiceId==id&&!x.IsDeleted).ToList();
+            var b=new StringBuilder("<!doctype html><html dir='rtl' lang='ar'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>نسخة فاتورة</title><style>body{font:16px sans-serif;margin:20px;color:#344952}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ddd;padding:8px;text-align:right}h2{color:#806126}</style>");
+            string money(decimal a)=>H(a.ToString("N2")+" — "+FarmSettlement.Words(a));
+            void row(string label,string value)=>b.Append("<tr><th>").Append(H(label)).Append("</th><td>").Append(value).Append("</td></tr>");
+            b.Append("<h1>نسخة أرشيفية من فاتورة البيع</h1><p>لقطة للبيانات عند التصدير؛ ليست كشف تصفية شراكة أو سند قبض.</p><table>");
+            row("رقم الفاتورة",H(i.InvoiceNumber));row("المزرعة",H(farm?.Name));
+            row("العميل",H(customer?.Name??i.BuyerName));row("تاريخ البيع",H(i.InvoiceDate.ToString("yyyy/MM/dd")));
+            row("حالة المستند",i.IsDeleted?"محذوف":i.Status==InvoiceStatus.Posted?"مرحلة":i.Status==InvoiceStatus.Draft?"مسودة":"ملغاة");
+            b.Append("</table><h2>الأصناف</h2><table><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr>");
+            foreach(var item in items)b.Append("<tr><td>").Append(H(c.Find<QatType>(item.QatTypeId)?.Name)).Append("</td><td>").Append(H(item.Quantity+" — "+FarmSettlement.IntegerWords(item.Quantity))).Append("</td><td>").Append(money(item.UnitPrice)).Append("</td><td>").Append(money(item.TotalPrice)).Append("</td></tr>");
+            b.Append("</table><h2>المصروفات التشغيلية</h2><table>");
+            foreach(var e in expenses)row((c.Find<DailyExpenseType>(e.ExpenseTypeId)?.Name??"")+" — "+e.Notes,money(e.Amount));
+            b.Append("</table><h2>الملخص المالي والتحصيل</h2><table>");
+            row("إجمالي إيرادات المبيعات",money(i.GrossAmount));row("المصروفات",money(i.TotalExpenses));row("الزكاة",money(i.ZakatAmount));
+            row("صافي العائد قبل استرداد الخسائر",money(i.GrossAmount-i.TotalExpenses-i.ZakatAmount));
+            row("المبلغ المحصل",money(i.AmountPaid));row("الذمم المدينة",money(i.AmountDue));
+            b.Append("</table><h2>دفعات العميل المرتبطة</h2><table>");
+            foreach(var pay in payments)row(pay.PaymentDate.ToString("yyyy/MM/dd")+" — "+pay.ReferenceNumber,money(pay.Amount));
+            b.Append("</table></html>");html=b.ToString();
+        });
+        return html;
     }
     private static string H(string? s)=>WebUtility.HtmlEncode(s??"");
     private static string Render(ArchiveEvent e)
