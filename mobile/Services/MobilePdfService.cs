@@ -373,15 +373,18 @@ public sealed class MobilePdfService
         {
             _paint.SetTypeface(bold?_boldFont:_normalFont);
             _paint.TextSize = size;
-            var height=Math.Max(19,_paint.FontSpacing+3);
-            foreach (var line in PdfArabicText.Wrap(text, t=>_paint.MeasureText(t),510))
+            _paint.Color = color;
+            _paint.TextAlign = alignment;
+            using var lines=PdfArabicText.CreateLines(text,_paint,510);
+            for(var line=0;line<lines.Count;line++)
             {
+                var height=Math.Max(19,lines.Height(line)+3);
                 Ensure(height);
                 _paint.SetTypeface(bold?_boldFont:_normalFont);
                 _paint.TextSize = size;
                 _paint.Color = color;
                 _paint.TextAlign = alignment;
-                PdfArabicText.Draw(_canvas!, line.Text, alignment==AndroidPaint.Align.Center?Width/2f:Right, _y-_paint.Ascent()+1, _paint,line.RightToLeft);
+                lines.DrawLine(_canvas!,line,alignment==AndroidPaint.Align.Center?Width/2f:Right,_y+1);
                 _y += height;
             }
         }
@@ -397,31 +400,33 @@ public sealed class MobilePdfService
         {
             TableFont(false);
             var values=new[]{c1,c2,c3,c4};
-            var lines=values.Select((value,i)=>PdfArabicText.Wrap(value,t=>_paint.MeasureText(t),ColumnWidth(i)).ToArray()).ToArray();
-            var total=lines.Max(x=>x.Length);
-            var lineHeight=Math.Max(16,_paint.FontSpacing+2);
-            var required=total*lineHeight+10;
-            if(_y+required>Bottom && required<Bottom-160){NewPage();DrawTableHeader();}
-            var offset=0;
-            while(offset<total)
+            var lines=new List<PdfArabicText.TextLines>(4);
+            try
             {
-                var count=Math.Min(total-offset,(int)((Bottom-_y-10)/lineHeight));
-                if(count<=0){NewPage();DrawTableHeader();continue;}
-                var height=count*lineHeight+10;
-                _paint.Color=AndroidColor.Rgb(218,213,201);
-                _paint.SetStyle(AndroidPaint.Style.Stroke);
-                _canvas!.DrawRect(Left,_y,Right,_y+height,_paint);
-                _paint.SetStyle(AndroidPaint.Style.Fill);
-                TableFont(false);
-                for(var column=0;column<4;column++)
-                    for(var row=0;row<count && offset+row<lines[column].Length;row++)
-                    {
-                        var line=lines[column][offset+row];
-                        PdfArabicText.Draw(_canvas!,line.Text,Columns[column],_y+4-_paint.Ascent()+row*lineHeight,_paint,line.RightToLeft);
-                    }
-                _y+=height+2;
-                offset+=count;
+                for(var i=0;i<values.Length;i++)lines.Add(PdfArabicText.CreateLines(values[i],_paint,ColumnWidth(i)));
+                var total=lines.Max(x=>x.Count);
+                var lineHeight=Math.Max(16,lines.Max(x=>x.MaximumHeight)+2);
+                var required=total*lineHeight+10;
+                if(_y+required>Bottom && required<Bottom-160){NewPage();DrawTableHeader();}
+                var offset=0;
+                while(offset<total)
+                {
+                    var count=Math.Min(total-offset,(int)((Bottom-_y-10)/lineHeight));
+                    if(count<=0){NewPage();DrawTableHeader();continue;}
+                    var height=count*lineHeight+10;
+                    _paint.Color=AndroidColor.Rgb(218,213,201);
+                    _paint.SetStyle(AndroidPaint.Style.Stroke);
+                    _canvas!.DrawRect(Left,_y,Right,_y+height,_paint);
+                    _paint.SetStyle(AndroidPaint.Style.Fill);
+                    TableFont(false);
+                    for(var column=0;column<4;column++)
+                        for(var row=0;row<count && offset+row<lines[column].Count;row++)
+                            lines[column].DrawLine(_canvas!,offset+row,Columns[column],_y+4+row*lineHeight);
+                    _y+=height+2;
+                    offset+=count;
+                }
             }
+            finally {foreach(var block in lines)block.Dispose();}
         }
 
         private static readonly float[] Columns=[Right-5,392,282,162];

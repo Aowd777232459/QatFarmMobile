@@ -33,16 +33,81 @@ internal static class PdfArabicText
     private static bool IsRightToLeft(string text) =>
         Android.Text.ITextDirectionHeuristicExtensions.IsRtl(TextDirectionHeuristics.FirststrongLtr!,text,0,text.Length);
 
-    // Resolve direction before wrapping. A continuation that starts with digits
-    // or punctuation must keep the direction of its original paragraph, even
-    // when it moves onto a new page. Numbers/dates without strong letters use LTR.
-    public static IEnumerable<(string Text,bool RightToLeft)> Wrap(string text,Func<string,float> measure,float width)
+    private static Layout.Alignment Alignment(Paint.Align? alignment,bool rtl) =>
+        alignment==Paint.Align.Center?Layout.Alignment.AlignCenter!:
+        (alignment==Paint.Align.Right)==rtl?Layout.Alignment.AlignNormal!:Layout.Alignment.AlignOpposite!;
+
+    public static TextLines CreateLines(string text,Paint paint,float width) => new(text,paint,width);
+
+    // Keep the original paragraph's bidi runs and shaping, including a long
+    // Latin reference following an Arabic label. Relaying only its base direction
+    // to independent fragments loses the context of numeric-leading fragments.
+    public sealed class TextLines : IDisposable
     {
-        foreach(var paragraph in text.Split('\n'))
+        private readonly TextPaint _paint;
+        private readonly Paint.Align? _alignment;
+        private readonly int _width;
+        private readonly List<StaticLayout> _layouts=[];
+        private readonly List<(StaticLayout Layout,int Line)> _lines=[];
+
+        internal TextLines(string text,Paint paint,float width)
         {
-            var rightToLeft=IsRightToLeft(paragraph);
-            foreach(var line in PdfLines.Wrap(paragraph,measure,width))
-                yield return (line,rightToLeft);
+            if(width<=0 || !float.IsFinite(width))throw new ArgumentOutOfRangeException(nameof(width));
+            _width=Math.Max(1,(int)Math.Floor(width));
+            _alignment=paint.TextAlign;
+            _paint=new TextPaint(paint){TextAlign=Paint.Align.Left};
+            try
+            {
+                foreach(var paragraph in text.Split('\n'))
+                {
+                    var rtl=IsRightToLeft(paragraph);
+                    var layout=StaticLayout.Builder.Obtain(paragraph,0,paragraph.Length,_paint,_width)
+                        .SetTextDirection(rtl?TextDirectionHeuristics.Rtl!:TextDirectionHeuristics.Ltr!)!
+                        .SetAlignment(Alignment(_alignment,rtl))!
+                        .SetIncludePad(true)!
+                        .SetLineSpacing(2,1)!
+                        .Build()!;
+                    _layouts.Add(layout);
+                    for(var line=0;line<layout.LineCount;line++)_lines.Add((layout,line));
+                }
+            }
+            catch {Dispose();throw;}
+        }
+
+        public int Count=>_lines.Count;
+        public int Height(int index)
+        {
+            var (layout,line)=_lines[index];
+            return layout.GetLineBottom(line)-layout.GetLineTop(line);
+        }
+        public int MaximumHeight=>Enumerable.Range(0,Count).Max(Height);
+
+        public void DrawLine(Canvas canvas,int index,float x,float top)
+        {
+            var (layout,line)=_lines[index];
+            var sourceTop=layout.GetLineTop(line);
+            var sourceBottom=layout.GetLineBottom(line);
+            var left=_alignment==Paint.Align.Right?x-_width:_alignment==Paint.Align.Center?x-_width/2f:x;
+            // Layout.Draw selects lines from the canvas clip. Stop within the
+            // added two-point line-spacing gutter so its inclusive bottom lookup
+            // cannot draw the next line into PDF extraction. No glyph is cropped.
+            var clipBottom=sourceBottom-(line+1<layout.LineCount?1:0);
+            canvas.Save();
+            try
+            {
+                canvas.Translate(left,top-sourceTop);
+                canvas.ClipRect(-1,sourceTop,_width+1,clipBottom);
+                layout.Draw(canvas);
+            }
+            finally {canvas.Restore();}
+        }
+
+        public void Dispose()
+        {
+            foreach(var layout in _layouts)layout.Dispose();
+            _layouts.Clear();
+            _lines.Clear();
+            _paint.Dispose();
         }
     }
 
@@ -56,8 +121,7 @@ internal static class PdfArabicText
         var width=Math.Max(1,(int)Math.Ceiling(paint.MeasureText(text))+2);
         using var layout=StaticLayout.Builder.Obtain(text,0,text.Length,textPaint,width)
             .SetTextDirection(rtl?TextDirectionHeuristics.Rtl!:TextDirectionHeuristics.Ltr!)!
-            .SetAlignment(alignment==Paint.Align.Center?Layout.Alignment.AlignCenter!:
-                (alignment==Paint.Align.Right)==rtl?Layout.Alignment.AlignNormal!:Layout.Alignment.AlignOpposite!)!
+            .SetAlignment(Alignment(alignment,rtl))!
             .SetIncludePad(false)!
             .SetMaxLines(1)!
             .Build()!;

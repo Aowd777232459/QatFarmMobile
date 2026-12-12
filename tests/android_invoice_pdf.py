@@ -26,6 +26,7 @@ APP = "com.qatfarm.mobile"
 FARM = "QA_FARM_CI"
 CUSTOMER = "QA_CUSTOMER_CI"
 REFERENCE = "QA_PDF_REFERENCE_" + "LONG0123456789_" * 18 + "END"
+MIXED_REFERENCE = "QA_RTL_REFERENCE_" + "MIXED0123456789_" * 18 + "END"
 adb = smoke.adb
 
 
@@ -252,6 +253,7 @@ def fixture(ui):
     ui.field("سعر الحبة (ريال)", "75", "الصنف رقم 2")
     ui.tap("＋ السقي")
     ui.field("المبلغ (ريال يمني)", "25")
+    ui.field("البيان", MIXED_REFERENCE)
     ui.tap("بعد خصم المصروفات")
     ui.field("نسبة الزكاة %", "5")
     ui.field("المبلغ المدفوع", "200")
@@ -294,6 +296,40 @@ def export_pdf(ui, label, prefix):
     raise AssertionError("PDF generation did not produce a new document and open the Android share sheet")
 
 
+def geometric_pdf_lines(path):
+    # Poppler's plain-text bidi inference can move a trailing underscore even
+    # when it is visibly at the right edge of an LTR reference. Bbox words retain
+    # its actual position. Read ASCII references by x within each physical row.
+    raw = subprocess.check_output(["pdftotext", "-bbox-layout", str(path), "-"], text=True)
+    path.with_suffix(".bbox.xml").write_text(raw)
+    result = []
+    for page in ET.fromstring(raw).findall(".//{*}page"):
+        rows = []
+        words = sorted(page.findall(".//{*}word"), key=lambda w: (float(w.get("yMin")), float(w.get("xMin"))))
+        for word in words:
+            top, bottom = float(word.get("yMin")), float(word.get("yMax"))
+            if top < 80:  # Repeated report header only; body starts at y=90.
+                continue
+            # Different embedded fonts can have different vertical bounds on
+            # the same baseline. Merge only boxes with substantial overlap.
+            row = next((r for r in rows if min(bottom, r["bottom"]) - max(top, r["top"])
+                        >= .5 * min(bottom - top, r["bottom"] - r["top"])), None)
+            if row is None:
+                row = {"top": top, "bottom": bottom, "words": []}
+                rows.append(row)
+            row["top"], row["bottom"] = min(top, row["top"]), max(bottom, row["bottom"])
+            row["words"].append(word)
+        result.extend(sorted(row["words"], key=lambda w: float(w.get("xMin")))
+                      for row in sorted(rows, key=lambda r: r["top"]))
+    return result
+
+
+def compact_pdf_words(words):
+    text = "".join("".join(word.itertext()) for word in words)
+    return "".join(c for c in unicodedata.normalize("NFKC", text)
+                   if not c.isspace() and unicodedata.category(c) != "Cf")
+
+
 def verify_pdf(path, min_pages):
     progress(f"[PDF] Verify Arabic content, totals, pagination and fonts: {path.name}")
     metadata = subprocess.check_output(["pdfinfo", str(path)], text=True)
@@ -307,16 +343,48 @@ def verify_pdf(path, min_pages):
     for token in (FARM, CUSTOMER, "625.00", "25.00", "30.00", "570.00", "200.00", "425.00"):
         assert token in compact, f"Missing or truncated invoice content in {path.name}: {token}"
     # These A4 documents reserve y=0..78 for their repeated title, farm and page
-    # number. Remove only that region so a reference continuing on the next page
-    # is reconstructed without the header inserted into it. Never sort/reorder
-    # reference characters: visual bidi mistakes must still fail this assertion.
+    # number. The reference must match every character in its visible LTR order,
+    # including continuations on another page, without a repeated header.
     assert re.search(r"^Page size:\s+595\s+x\s+842\s+pts", metadata, re.M), "Unexpected PDF page dimensions"
     body = subprocess.check_output(["pdftotext", "-layout", "-r", "72", "-x", "0", "-y", "80", "-W", "595", "-H", "762", str(path), "-"], text=True)
     path.with_suffix(".body.txt").write_text(body)
-    body_compact = "".join(c for c in unicodedata.normalize("NFKC", body)
-                           if not c.isspace() and unicodedata.category(c) != "Cf")
+    geometric_lines = geometric_pdf_lines(path)
+    body_compact = compact_pdf_words(word for line in geometric_lines for word in line)
     reference = re.search(r"QA_PDF_REFERENCE_.*?END", body_compact)
     assert reference and reference.group() == REFERENCE, f"Missing, reordered or truncated reference in {path.name}: {reference.group() if reference else 'not found'}"
+    reference_start = next(i for i, line in enumerate(geometric_lines) if "QA_PDF_REFERENCE_" in compact_pdf_words(line))
+    reference_block = ""
+    for line in geometric_lines[reference_start:]:
+        text = compact_pdf_words(line)
+        if re.search(r"[\u0621-\u064a]", text):
+            break
+        reference_block += "".join(re.findall(r"[A-Za-z0-9_]", text))
+    assert reference_block == REFERENCE, "The invoice reference contains a duplicated or clipped continuation line"
+    # The same expense description is printed in a narrow table column and in
+    # the Arabic-prefixed paragraph "البيان: ...". Verify these independently:
+    # other table columns legitimately interrupt whole-page extraction order.
+    # Bbox Arabic words use visual glyph order; only the known label is located
+    # in either orientation. Reference characters themselves are never reversed.
+    description_start = next((i for i, line in enumerate(geometric_lines)
+                              if any(label in compact_pdf_words(line) for label in ("البيان", "البيان"[::-1]))), None)
+    assert description_start is not None, "The Arabic-prefixed expense description is missing"
+    description = ""
+    for index, line in enumerate(geometric_lines[description_start:]):
+        # This paragraph has one Arabic label and the known ASCII reference.
+        # Keep every reference character in the extracted order, including its
+        # first line, which can visually precede the RTL label on the same row.
+        text = compact_pdf_words(line)
+        if index > 0 and re.search(r"[\u0621-\u064a]", text):
+            break
+        description += "".join(re.findall(r"[A-Za-z0-9_]", text))
+    assert description == MIXED_REFERENCE, f"Mixed Arabic/Latin paragraph lost bidi context in {path.name}: {description}"
+    expense_column = "\n".join(compact_pdf_words(word for word in line
+                               if float(word.get("xMin")) >= 169 and float(word.get("xMax")) <= 284)
+                               for line in geometric_lines)
+    path.with_suffix(".expense-column.txt").write_text(expense_column)
+    column_compact = "".join(expense_column.split())
+    table_reference = re.search(r"QA_RTL_REFERENCE_.*?END", column_compact)
+    assert table_reference and table_reference.group() == MIXED_REFERENCE, f"Expense table reference is incomplete or reordered in {path.name}"
     arabic_characters = len(re.findall(r"[\u0621-\u064a]", normalized))
     assert arabic_characters >= 150, "Arabic text is absent or not extractable"
     fonts = subprocess.check_output(["pdffonts", str(path)], text=True)
@@ -325,7 +393,7 @@ def verify_pdf(path, min_pages):
     assert "Noto" in fonts, "Expected the bundled Arabic font in the generated PDF"
     path.with_suffix(".fonts.txt").write_text(fonts)
     subprocess.run(["pdftoppm", "-r", "100", "-png", str(path), str(path.with_suffix(""))], check=True)
-    return {"file": path.name, "pages": pages, "embedded_fonts": len(font_rows), "arabic_characters": arabic_characters, "reference_characters": len(reference.group())}
+    return {"file": path.name, "pages": pages, "embedded_fonts": len(font_rows), "arabic_characters": arabic_characters, "reference_characters": len(reference.group()), "mixed_reference_characters": len(description), "table_reference_characters": len(table_reference.group())}
 
 
 def verify_database(output):
@@ -355,6 +423,9 @@ def verify_database(output):
         items = db.execute("SELECT Quantity,UnitPrice,TotalPrice,QatTypeId FROM SalesInvoiceItems WHERE InvoiceId=? AND IsDeleted=0 ORDER BY Id", (invoice["Id"],)).fetchall()
         assert [(r[0], Decimal(str(r[1])), Decimal(str(r[2]))) for r in items] == [(2, Decimal(200), Decimal(400)), (3, Decimal(75), Decimal(225))]
         assert len({r[3] for r in items}) == 2
+        expenses = db.execute("SELECT Amount,Notes FROM InvoiceExpenses WHERE InvoiceId=? AND IsDeleted=0", (invoice["Id"],)).fetchall()
+        assert len(expenses) == 1 and Decimal(str(expenses[0]["Amount"])) == 25
+        assert expenses[0]["Notes"] == MIXED_REFERENCE, "The Android input did not persist the complete expense reference"
         journal = (Path(__file__).resolve().parents[1] / "mobile/Services/Ledger.cs").read_text().split('"""')[1]
         balances = defaultdict(int)
         for _, _, debit, credit, cents in db.execute(journal, (2**63 - 1,)):
@@ -364,7 +435,7 @@ def verify_database(output):
         assert dict(balances) == {"110": 42500, "401": -62500, "101": 17500, "501": 2500, "503": 3000, "202": -3000}, dict(balances)
         assert sum(balances.values()) == 0
         progress("[DATA] Complete invoice reference, two lines, totals and six ledger balances matched")
-        return {"invoice_id": invoice["Id"], "invoice_number": invoice["InvoiceNumber"], "items": len(items), "reference_characters": len(invoice["Notes"]), "balances_in_cents": dict(balances)}
+        return {"invoice_id": invoice["Id"], "invoice_number": invoice["InvoiceNumber"], "items": len(items), "reference_characters": len(invoice["Notes"]), "expense_reference_characters": len(expenses[0]["Notes"]), "balances_in_cents": dict(balances)}
 
 
 def main():
