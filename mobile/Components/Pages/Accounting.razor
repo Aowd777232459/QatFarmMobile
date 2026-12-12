@@ -46,7 +46,7 @@ else
         <label>التاريخ <input type="date" @bind="day" /></label>
         <label>مدين <select @bind="debit">@foreach(var code in Ledger.ManualAccounts){<option value="@(code)">@Ledger.Accounts[code]</option>}</select></label>
         <label>دائن <select @bind="credit">@foreach(var code in Ledger.ManualAccounts){<option value="@(code)">@Ledger.Accounts[code]</option>}</select></label>
-        <label>المبلغ <input type="number" step="0.01" min="0.01" @bind="amount" /></label>
+        <label>المبلغ <input type="text" inputmode="decimal" @bind="amountText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(amountText,out var preview)?FarmSettlement.Words(preview):"أدخل مبلغًا صحيحًا")</small></label>
         <label>البيان <input maxlength="200" @bind="memo" /></label>
         <button class="btn primary" disabled="@saving" @onclick="Save">ترحيل السند</button>
         @if(notice.Length>0){<p role="status">@notice</p>}
@@ -56,7 +56,8 @@ else
 @code {
     private DateTime start = new(DateTime.Today.Year, 1, 1), end = DateTime.Today, day = DateTime.Today, from, until;
     private string debit="101", credit="301", memo="", selected="", error="", notice="";
-    private decimal amount;
+    private string amountText="";
+    private decimal amount=>FarmSettlement.ReadAmountOrInvalid(amountText);
     private bool saving, loaded;
     private List<Posting> period=[];
     private List<Balance> balances=[];
@@ -122,7 +123,7 @@ else
             var db=await Database.GetAsync();
             await db.CreateTableAsync<LedgerVoucher>();
             await db.InsertAsync(voucher);
-            amount=0; memo=""; notice="تم ترحيل السند رقم "+id;
+            amountText=""; memo=""; notice="تم ترحيل السند رقم "+id;
             await Load();
         }
         catch(Exception ex){error="تعذر ترحيل السند. "+ex.Message;}
