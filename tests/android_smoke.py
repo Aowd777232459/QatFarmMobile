@@ -30,7 +30,7 @@ def find_label(label):
 if __name__ == "__main__":
     apk = next(Path("verified").glob("*.apk"))
     adb("install", "-r", str(apk))
-    adb("shell", "monkey", "-p", "com.qatfarm.mobile.accountingpreview", "1")
+    adb("shell", "monkey", "-p", "com.qatfarm.mobile.settlement", "1")
     for label in ["دخول", "المزيد", "المحاسبة العامة"]:
         adb("shell", "input", "tap", *find_label(label))
     find_label("ميزان المراجعة")

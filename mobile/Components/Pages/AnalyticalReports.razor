@@ -1,0 +1,230 @@
+@page "/analytical-reports"
+@inject QatFarm.Mobile.Data.MobileDb Database
+@inject QatFarmService Service
+@inject MobilePdfService Pdf
+@inject AppSession Session
+
+<h1>التقارير المحاسبية التحليلية</h1>
+@if(!Session.CanRecordPayments){<p>هذه الصفحة للمدير والمحاسب.</p>}
+else
+{
+    <div class="panel">
+        <label>المزرعة</label>
+        <select class="form-control" value="@farmId" @onchange="ChangeFarm">
+            <option value="0">اختر المزرعة</option>
+            @foreach(var f in farms){<option value="@f.Id">@f.Name</option>}
+        </select>
+        @if(farmId>0 && policy is null)
+        {
+            <h2>إعداد التصفية لأول مرة</h2>
+            <p>اختر تاريخ بداية التصفية، وأدخل خسائر التربية غير المستردة قبل هذا التاريخ فقط. لا تدخل خسائر مسجلة بعده مرة أخرى. لا تعدل هذه النسب بعد بدء التصفية.</p>
+            <label>بداية التصفية</label><input type="date" @bind="startDate" />
+            <label>نسبة الملكية الخاصة % (عدد صحيح)</label><InputNumber @bind-Value="own" />
+            <label>نسبة حق المناصفة من حصة الشريك % (عدد صحيح)</label><InputNumber @bind-Value="share" />
+            <label>رصيد خسائر التربية الافتتاحي</label><input class="form-control" type="text" inputmode="decimal" @bind="initialLossText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(initialLossText,out var initialLossPreview)?M(initialLossPreview):"أدخل مبلغًا صحيحًا")</small>
+            <button class="btn primary" disabled="@busy" @onclick="SavePolicy">اعتماد إعدادات التصفية</button>
+        }
+        @if(policy is not null)
+        {
+            <p>بداية التصفية @policy.StartDate.ToString("yyyy/MM/dd") · الملكية الخاصة @policy.OwnerPercent% · المناصفة من حصة الشريك @policy.ShareOfPartnerPercent%</p>
+            <p>الرصيد الافتتاحي للخسائر: @M(policy.OpeningLoss)</p>
+            <details>
+                <summary>الحساب الجاري للشريك والتحسينات الرأسمالية — تسجيل سند</summary>
+                <p>هذه الحركات لا تخصم من رأس البيع. سجل حركة واحدة لكل دفعة فعلية أو مشروع ممول، ولا تسجلها مرة ثانية كمصروف تربية.</p>
+                <label>نوع السند</label>
+                <select class="form-control" @bind="movementKind">
+                    <option value="advance">سلفة شخصية</option>
+                    <option value="obligation">التزام شخصي دفعه المالك عن الشريك</option>
+                    <option value="payout">دفعة مستحقات للشريك</option>
+                    <option value="repayment">سداد الشريك للمالك</option>
+                    <option value="capital">تحسين رأسمالي ممول بالكامل</option>
+                    <option value="opening-credit">رصيد افتتاحي لصالح الشريك</option>
+                    <option value="opening-debt">رصيد افتتاحي على الشريك</option>
+                </select>
+                <label>تاريخ العملية</label><input type="date" @bind="movementDate" />
+                <label>@(movementKind=="capital"?"إجمالي تكلفة التطوير":"المبلغ")</label><input class="form-control" type="text" inputmode="decimal" @bind="movementAmountText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(movementAmountText,out var movementAmountPreview)?M(movementAmountPreview):"أدخل مبلغًا صحيحًا")</small>
+                @if(movementKind=="capital"){
+                    <label>ما دفعه الشريك من أمواله الخاصة</label><input class="form-control" type="text" inputmode="decimal" @bind="partnerFundedText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(partnerFundedText,out var partnerFundedPreview)?M(partnerFundedPreview):"أدخل مبلغًا صحيحًا")</small>
+                    @if(movementAmount>=0){<p>حصة المالك من التكلفة: @M(FarmSettlement.Money(movementAmount*policy.OwnerPercent/100))</p>
+                    <p>حصة الشريك من التكلفة: @M(movementAmount-FarmSettlement.Money(movementAmount*policy.OwnerPercent/100))</p>
+                    }<p>باقي تمويل المشروع مفترض من أموال المالك الخاصة.</p>
+                }
+                <label>البيان التفصيلي</label><input class="form-control" maxlength="200" @bind="movementMemo" />
+                <label>رقم السند / مرجع الإثبات (فريد للمزرعة)</label><input class="form-control" maxlength="80" @bind="movementRef" />
+                @if(movementKind is "advance" or "obligation" or "payout" or "repayment"){
+                    <label>الحساب الذي خرج منه أو دخل إليه المبلغ</label>
+                    <select class="form-control" @bind="movementAccount">
+                        <option value="">اختر الحساب</option><option value="cash">صندوق المزرعة</option><option value="bank">بنك المزرعة</option><option value="personal">أموال المالك الشخصية</option>
+                    </select>
+                }
+                <label>مصدر التمويل / جهة الاستلام</label><input class="form-control" maxlength="120" @bind="movementSource" />
+                <button class="btn primary" disabled="@busy" @onclick="SaveMovement">حفظ السند</button>
+            </details>
+            <label>دورية التقرير</label>
+            <select class="form-control" @bind="periodType">
+                <option value="day">يومي</option><option value="month">شهري</option><option value="year">سنوي</option><option value="range">فترة مخصصة</option>
+            </select>
+            <label>التاريخ المرجعي / بداية الفترة</label><input type="date" @bind="anchor" />
+            @if(periodType=="range"){<label>نهاية الفترة</label><input type="date" @bind="endDate" />}
+            <div class="actions">
+                <button class="btn" disabled="@busy" @onclick="Load">عرض التقرير</button>
+                <button class="btn primary" disabled="@busy" @onclick="Export">تصدير PDF بالتفاصيل</button>
+            </div>
+        }
+        @if(!string.IsNullOrEmpty(message)){<p role="status">@message</p>}
+    </div>
+    @if(loaded)
+    {
+        <h2>ملخص الفترة @from.ToString("yyyy/MM/dd") — @to.ToString("yyyy/MM/dd")</h2>
+        <div class="stat-grid">
+            <div class="stat-card"><span>إجمالي إيرادات المبيعات</span><strong>@M(rows.Sum(x=>x.Invoice.GrossAmount))</strong></div>
+            <div class="stat-card"><span>خسائر مستردة</span><strong>@M(rows.Sum(x=>x.Recovery))</strong></div>
+            <div class="stat-card"><span>خسائر مرحلة</span><strong>@M(closing)</strong></div>
+            <div class="stat-card"><span>صافي العائد القابل للتوزيع</span><strong>@M(rows.Sum(x=>x.Distributable))</strong></div>
+            <div class="stat-card"><span>استحقاق الملكية الخاصة</span><strong>@M(rows.Sum(x=>x.PrivateRight))</strong></div>
+            <div class="stat-card"><span>استحقاق حق المناصفة</span><strong>@M(rows.Sum(x=>x.HalfRight))</strong></div>
+            <div class="stat-card"><span>استحقاق الشريك قبل المقاصة</span><strong>@M(rows.Sum(x=>x.PartnerRight))</strong></div>
+        </div>
+        <p>الرصيد الافتتاحي للخسائر: @M(opening) · الخسائر المضافة: @M(newLoss)</p>
+        <p>النتائج محسوبة من المستندات الحالية وليست إقفالًا نهائيًا. لا توزع مبالغ نقدية دون التحقق من التحصيل.</p>
+        <h2>كشف الحساب الجاري للشريك والمقاصة</h2>
+        <p>الرصيد الافتتاحي: @BalanceText(partnerOpening)</p>
+        @foreach(var entry in partnerRows){
+            <article class="data-card"><div>
+                <small>@entry.Day.ToString("yyyy/MM/dd") — @entry.Reference</small>
+                <strong>@entry.Memo</strong>
+                @if(entry.Movement is not null){
+                    <div>المبلغ الأصلي: @M(entry.Movement.Amount) — المصدر: @entry.Movement.FundingSource</div>
+                    @if(entry.Movement.Kind=="capital"){<div>تمويل الشريك: @M(entry.Movement.PartnerFunded) — تكلفة الشريك حسب الملكية: @M(entry.Movement.Amount-FarmSettlement.Money(entry.Movement.Amount*policy!.OwnerPercent/100))</div>}
+                }
+                <div>أثر الحركة: @M(entry.Effect) — الرصيد: @BalanceText(entry.Balance)</div>
+            </div></article>
+        }
+        <p><strong>الرصيد الختامي: @BalanceText(partnerClosing)</strong></p>
+        <p>المقاصة حسابية وفق الاتفاق، ولا تعتبر سند قبض أو صرف. تمويل التطوير من الأموال الخاصة وليس مصروف بيع.</p>
+        @foreach(var row in rows)
+        {
+            <article class="data-card">
+                <div><strong>@row.Invoice.InvoiceNumber</strong><small>@row.Invoice.InvoiceDate.ToString("yyyy/MM/dd")</small>
+                <div>العائد القابل للتوزيع: @M(row.Distributable)</div>
+                <div>الخسائر المستردة: @M(row.Recovery) · المرحلة: @M(row.Closing)</div>
+                <button class="btn small" disabled="@busy" @onclick="()=>ExportOne(row)">فاتورة تحليلية PDF</button></div>
+            </article>
+        }
+        @if(rows.Count==0){<p>لا توجد فواتير مرحلة في هذه الفترة.</p>}
+    }
+}
+@code {
+    private List<Farm> farms=[];
+    private long farmId;
+    private FarmSettlementPolicy? policy;
+    private DateTime startDate=DateTime.Today,anchor=DateTime.Today,endDate=DateTime.Today,from,to;
+    private int own=100,share=0;
+    private decimal opening,newLoss,closing,partnerOpening,partnerClosing;
+    private string initialLossText="0",movementAmountText="",partnerFundedText="0";
+    private decimal initialLoss=>FarmSettlement.ReadAmountOrInvalid(initialLossText);
+    private decimal movementAmount=>FarmSettlement.ReadAmountOrInvalid(movementAmountText);
+    private decimal partnerFunded=>FarmSettlement.ReadAmountOrInvalid(partnerFundedText);
+    private DateTime movementDate=DateTime.Today;
+    private string movementKind="advance",movementMemo="",movementRef="",movementSource="",movementAccount="";
+    private List<PartnerEntry> partnerRows=[],allPartner=[];
+    private static string BalanceText(decimal a)=>a==0?"صفر":(a>0?"له ":"عليه ")+M(Math.Abs(a));
+    private string periodType="day",message="";
+    private bool loaded,busy;
+    private List<SettlementLine> rows=[];
+    private static string M(decimal amount)=>amount.ToString("N2")+" — "+FarmSettlement.Words(amount);
+    protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments)farms=await Service.GetFarmsAsync(true);}
+    private async Task ChangeFarm(ChangeEventArgs e){
+        if(busy)return;
+        loaded=false;policy=null;message="";
+        long.TryParse(e.Value?.ToString(),out farmId);
+        if(farmId==0||!Session.CanRecordPayments)return;
+        try{
+            var db=await Database.GetAsync();
+            await db.CreateTableAsync<FarmSettlementPolicy>();
+            policy=await db.FindAsync<FarmSettlementPolicy>(farmId);
+        }catch(Exception ex){message=ex.Message;}
+    }
+    private async Task SavePolicy(){
+        if(busy||!Session.CanRecordPayments||farmId==0||policy is not null)return;
+        if(own<0||own>100||share<0||share>100||initialLoss<0||initialLoss!=FarmSettlement.Money(initialLoss)||startDate.Date>DateTime.Today){message="راجع تاريخ البداية والنسب والمبلغ.";return;}
+        busy=true;message="";
+        try{
+            var db=await Database.GetAsync();await db.CreateTableAsync<FarmSettlementPolicy>();
+            var p=new FarmSettlementPolicy{FarmId=farmId,OwnerPercent=own,ShareOfPartnerPercent=share,StartDate=startDate.Date,OpeningLoss=initialLoss};
+            await db.InsertAsync(p);policy=p;message="تم اعتماد الإعدادات.";
+        }catch(Exception ex){message=ex.Message;}finally{busy=false;}
+    }
+    private async Task SaveMovement(){
+        if(busy||!Session.CanRecordPayments||policy is null)return;
+        if((movementKind is "advance" or "obligation" or "payout" or "repayment") && movementAccount is not ("cash" or "bank" or "personal")){message="حدد الحساب النقدي أو الأموال الشخصية.";return;}
+        if(movementAmount<=0||movementAmount!=FarmSettlement.Money(movementAmount)||movementDate.Date<policy.StartDate.Date||
+            movementDate.Date>DateTime.Today||string.IsNullOrWhiteSpace(movementMemo)||string.IsNullOrWhiteSpace(movementRef)||string.IsNullOrWhiteSpace(movementSource)||
+            (movementKind=="capital"&&(partnerFunded<0||partnerFunded>movementAmount||partnerFunded!=FarmSettlement.Money(partnerFunded)))){
+            message="راجع التاريخ والمبلغ والبيان والسند ومصدر التمويل.";return;
+        }
+        busy=true;message="";
+        try{
+            var db=await Database.GetAsync();await db.CreateTableAsync<FarmPartnerMovement>();
+            var existing=(await db.Table<FarmPartnerMovement>().ToListAsync()).Where(x=>x.FarmId==farmId).ToList();
+            if(existing.Any(x=>x.Reference.Equals(movementRef.Trim(),StringComparison.OrdinalIgnoreCase)))throw new InvalidOperationException("رقم السند مستخدم من قبل.");
+            if(movementKind.StartsWith("opening")&&(movementDate.Date!=policy.StartDate.Date||existing.Any(x=>x.Kind.StartsWith("opening"))))
+                throw new InvalidOperationException("الرصيد الافتتاحي يسجل مرة واحدة في تاريخ بداية التصفية.");
+            var row=new FarmPartnerMovement{FarmId=farmId,Day=movementDate.Date,Kind=movementKind,Amount=movementAmount,
+                PartnerFunded=movementKind=="capital"?partnerFunded:0,Memo=movementMemo.Trim(),Reference=movementRef.Trim(),
+                FundingSource=movementSource.Trim(),FundingAccount=movementKind is "advance" or "obligation" or "payout" or "repayment"?movementAccount:"",UserId=Session.CurrentUser!.Id};
+            await db.InsertAsync(row);loaded=false;movementAmountText="";partnerFundedText="0";movementMemo="";movementRef="";movementSource="";movementAccount="";
+            message="تم تسجيل السند في الحساب الجاري، دون تحميله على رأس البيع.";
+        }catch(Exception ex){message=ex.Message;}finally{busy=false;}
+    }
+    private async Task<bool> Refresh(){
+        loaded=false;message="";
+        if(!Session.CanRecordPayments||policy is null)return false;
+        try{
+            from=periodType=="month"?new DateTime(anchor.Year,anchor.Month,1):periodType=="year"?new DateTime(anchor.Year,1,1):anchor.Date;
+            to=periodType=="month"?from.AddMonths(1).AddDays(-1):periodType=="year"?from.AddYears(1).AddDays(-1):periodType=="range"?endDate.Date:from;
+            if(to<from)throw new InvalidOperationException("نهاية الفترة تسبق البداية.");
+            if(to<policy.StartDate.Date)throw new InvalidOperationException("الفترة تسبق تاريخ بدء التصفية.");
+            if(from<policy.StartDate.Date)from=policy.StartDate.Date;
+            var db=await Database.GetAsync();
+            var invoices=(await db.Table<SalesInvoice>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.Status==InvoiceStatus.Posted&&x.InvoiceDate.Date>=policy.StartDate.Date&&x.InvoiceDate.Date<=to).ToList();
+            var costs=(await db.Table<CultivationExpense>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.ExpenseDate.Date>=policy.StartDate.Date&&x.ExpenseDate.Date<=to).ToList();
+            var all=FarmSettlement.Calculate(invoices,costs,policy);
+            rows=all.Where(x=>x.Invoice.InvoiceDate.Date>=from).ToList();
+            decimal lossOnInvoice(SettlementLine x)=>x.AddedLoss;
+            opening=FarmSettlement.Money(policy.OpeningLoss+costs.Where(c=>c.ExpenseDate.Date<from).Sum(c=>FarmSettlement.Money(Math.Max(0,c.Amount)))
+                +all.Where(x=>x.Invoice.InvoiceDate.Date<from).Sum(lossOnInvoice)-all.Where(x=>x.Invoice.InvoiceDate.Date<from).Sum(x=>x.Recovery));
+            newLoss=FarmSettlement.Money(costs.Where(c=>c.ExpenseDate.Date>=from).Sum(c=>FarmSettlement.Money(Math.Max(0,c.Amount)))+rows.Sum(lossOnInvoice));
+            closing=FarmSettlement.Money(opening+newLoss-rows.Sum(x=>x.Recovery));
+            await db.CreateTableAsync<FarmPartnerMovement>();
+            var movements=(await db.Table<FarmPartnerMovement>().ToListAsync()).Where(x=>x.FarmId==farmId&&x.Day.Date<=to);
+            allPartner=PartnerSettlement.Calculate(all,movements,policy);
+            partnerOpening=allPartner.LastOrDefault(x=>x.Day<from)?.Balance??0;
+            partnerRows=allPartner.Where(x=>x.Day>=from).ToList();
+            partnerClosing=allPartner.LastOrDefault()?.Balance??0;
+            loaded=true;return true;
+        }catch(Exception ex){message=ex.Message;return false;}
+    }
+    private async Task Load(){if(busy)return;busy=true;try{await Refresh();}finally{busy=false;}}
+    private async Task Export(){
+        if(busy)return;busy=true;
+        try{if(!await Refresh()||policy is null)return;
+            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,from,to,rows,policy,opening,newLoss,closing,false,partnerRows,partnerOpening,partnerClosing);
+            await Pdf.SharePdfAsync(path,"التقرير المحاسبي التحليلي");
+        }catch(Exception ex){message=ex.Message;}finally{busy=false;}
+    }
+    private async Task ExportOne(SettlementLine row){
+        if(busy||policy is null||!Session.CanRecordPayments)return;busy=true;
+        try{
+            var date=row.Invoice.InvoiceDate.Date;
+            var idx=allPartner.FindIndex(x=>x.InvoiceId==row.Invoice.Id);
+            if(idx<0)throw new InvalidOperationException("تعذر مطابقة الفاتورة مع الحساب الجاري.");
+            var previous=allPartner.FindLastIndex(idx-1<0?0:idx-1,x=>x.InvoiceId!=0 && x.InvoiceId!=row.Invoice.Id);
+            if(idx==0)previous=-1;
+            var related=allPartner.Skip(previous+1).Take(idx-previous).ToList();
+            var previousBalance=previous>=0?allPartner[previous].Balance:0;
+            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,date,date,new[]{row},policy,row.Opening,row.AddedLoss,row.Closing,true,related,previousBalance,allPartner[idx].Balance);
+            await Pdf.SharePdfAsync(path,"فاتورة تحليلية");
+        }catch(Exception ex){message=ex.Message;}finally{busy=false;}
+    }
+}

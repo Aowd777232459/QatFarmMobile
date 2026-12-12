@@ -1,0 +1,57 @@
+using SQLite;
+
+namespace QatFarm.Mobile.Services;
+
+[Table("FarmPartnerMovements")]
+public sealed class FarmPartnerMovement
+{
+    [PrimaryKey, AutoIncrement] public long Id { get; set; }
+    [Indexed] public long FarmId { get; set; }
+    public DateTime Day { get; set; }
+    public string Kind { get; set; }="";
+    public decimal Amount { get; set; }
+    public decimal PartnerFunded { get; set; }
+    public string Memo { get; set; }="";
+    public string Reference { get; set; }="";
+    public string FundingSource { get; set; }="";
+    public string FundingAccount { get; set; }="";
+    public long UserId { get; set; }
+    public decimal Effect(FarmSettlementPolicy p) => Kind switch
+    {
+        "capital" => PartnerFunded-(Amount-FarmSettlement.Money(Amount*p.OwnerPercent/100)),
+        "repayment" => Amount,
+        "opening-credit" => Amount,
+        "opening-debt" or "advance" or "obligation" or "payout" => -Amount,
+        _ => throw new InvalidOperationException("نوع حركة غير معروف")
+    };
+    public string Label => Kind switch
+    {
+        "capital"=>"تحسين رأسمالي",
+        "advance"=>"سلفة شخصية",
+        "obligation"=>"التزام شخصي مدفوع عنه",
+        "payout"=>"دفعة مستحقات",
+        "repayment"=>"رد سلفة / سداد دين",
+        "opening-credit"=>"رصيد افتتاحي لصالح الشريك",
+        "opening-debt"=>"رصيد افتتاحي مدين على الشريك",
+        _=>Kind
+    };
+}
+public sealed record PartnerEntry(DateTime Day,string Memo,string Reference,decimal Effect,decimal Balance,
+    FarmPartnerMovement? Movement, long InvoiceId);
+public static class PartnerSettlement
+{
+    public static List<PartnerEntry> Calculate(IEnumerable<SettlementLine> invoices,
+        IEnumerable<FarmPartnerMovement> movements,FarmSettlementPolicy policy)
+    {
+        var data=movements.Where(x=>x.FarmId==policy.FarmId && x.Day.Date>=policy.StartDate.Date)
+            .Select(x=>(Day:x.Day.Date,Order:0,Id:x.Id,Memo:x.Label+" — "+x.Memo,Reference:x.Reference,
+                Effect:x.Effect(policy),Movement:(FarmPartnerMovement?)x,InvoiceId:0L))
+            .Concat(invoices.Select(x=>(Day:x.Invoice.InvoiceDate.Date,Order:1,Id:x.Invoice.Id,
+                Memo:"استحقاق الشريك من عائد البيع",Reference:x.Invoice.InvoiceNumber,Effect:x.PartnerRight,
+                Movement:(FarmPartnerMovement?)null,InvoiceId:x.Invoice.Id)))
+            .OrderBy(x=>x.Day).ThenBy(x=>x.Order).ThenBy(x=>x.Id);
+        var balance=0m;var result=new List<PartnerEntry>();
+        foreach(var x in data){balance=FarmSettlement.Money(balance+x.Effect);result.Add(new(x.Day,x.Memo,x.Reference,x.Effect,balance,x.Movement,x.InvoiceId));}
+        return result;
+    }
+}

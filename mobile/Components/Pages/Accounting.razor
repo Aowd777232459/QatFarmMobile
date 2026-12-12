@@ -46,7 +46,7 @@ else
         <label>التاريخ <input type="date" @bind="day" /></label>
         <label>مدين <select @bind="debit">@foreach(var code in Ledger.ManualAccounts){<option value="@(code)">@Ledger.Accounts[code]</option>}</select></label>
         <label>دائن <select @bind="credit">@foreach(var code in Ledger.ManualAccounts){<option value="@(code)">@Ledger.Accounts[code]</option>}</select></label>
-        <label>المبلغ <input type="number" step="0.01" min="0.01" @bind="amount" /></label>
+        <label>المبلغ <input type="text" inputmode="decimal" @bind="amountText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(amountText,out var preview)?FarmSettlement.Words(preview):"أدخل مبلغًا صحيحًا")</small></label>
         <label>البيان <input maxlength="200" @bind="memo" /></label>
         <button class="btn primary" disabled="@saving" @onclick="Save">ترحيل السند</button>
         @if(notice.Length>0){<p role="status">@notice</p>}
@@ -56,7 +56,8 @@ else
 @code {
     private DateTime start = new(DateTime.Today.Year, 1, 1), end = DateTime.Today, day = DateTime.Today, from, until;
     private string debit="101", credit="301", memo="", selected="", error="", notice="";
-    private decimal amount;
+    private string amountText="";
+    private decimal amount=>FarmSettlement.ReadAmountOrInvalid(amountText);
     private bool saving, loaded;
     private List<Posting> period=[];
     private List<Balance> balances=[];
@@ -68,7 +69,7 @@ else
 
     private long Revenue => balances.Where(x=>x.Code.StartsWith("4")).Sum(x=>x.Cr-x.Dr);
     private long Costs => balances.Where(x=>x.Code.StartsWith("5")).Sum(x=>x.Dr-x.Cr);
-    private static string Money(long cents) => (cents/100m).ToString("N2");
+    private static string Money(long cents) => (cents/100m).ToString("N2")+" — "+FarmSettlement.Words(cents/100m);
     protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments) await Load();}
 
     private async Task Load()
@@ -83,6 +84,19 @@ else
             var db=await Database.GetAsync();
             await db.CreateTableAsync<LedgerVoucher>();
             var all=await db.QueryAsync<Posting>(Ledger.JournalSql, until.AddDays(1).Ticks);
+            await db.CreateTableAsync<FarmSettlementPolicy>();
+            await db.CreateTableAsync<FarmPartnerMovement>();
+            var policies=await db.Table<FarmSettlementPolicy>().ToListAsync();
+            var invoices=await db.Table<SalesInvoice>().ToListAsync();
+            var costs=await db.Table<CultivationExpense>().ToListAsync();
+            var movements=await db.Table<FarmPartnerMovement>().ToListAsync();
+            foreach(var policy in policies)
+            {
+                var lines=FarmSettlement.Calculate(invoices.Where(x=>x.InvoiceDate.Date<=until),costs.Where(x=>x.ExpenseDate.Date<=until),policy);
+                var entries=PartnerSettlement.Calculate(lines,movements.Where(x=>x.Day.Date<=until),policy);
+                all.AddRange(PartnerLedger.Build(entries,policy));
+            }
+            all=all.OrderBy(x=>x.Day).ThenBy(x=>x.Memo).ToList();
             period=all.Where(x=>x.Day>=from.Ticks).ToList();
             balances=Ledger.Accounts.Keys.Select(code=>{
                 var opening=all.Where(x=>x.Day<from.Ticks).Sum(x=>(x.Debit==code?x.Cents:0)-(x.Credit==code?x.Cents:0));
@@ -109,7 +123,7 @@ else
             var db=await Database.GetAsync();
             await db.CreateTableAsync<LedgerVoucher>();
             await db.InsertAsync(voucher);
-            amount=0; memo=""; notice="تم ترحيل السند رقم "+id;
+            amountText=""; memo=""; notice="تم ترحيل السند رقم "+id;
             await Load();
         }
         catch(Exception ex){error="تعذر ترحيل السند. "+ex.Message;}
