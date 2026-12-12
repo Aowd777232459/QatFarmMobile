@@ -7,6 +7,11 @@ on:
       - 'tests/**'
       - '.github/workflows/accounting-apk.yml'
   workflow_dispatch:
+    inputs:
+      sign_release:
+        description: Sign for distribution with the repository release credentials
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,7 +43,7 @@ jobs:
       - name: Build ARM64 Release
         run: dotnet publish mobile -c Release -r android-arm64
       - name: Sign and verify the release on manual dispatch
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_release
         env:
           AWAD_KEYSTORE: ${{ secrets.AWAD_KEYSTORE }}
           AWAD_PASSWORD: ${{ secrets.AWAD_PASSWORD }}
@@ -58,12 +63,6 @@ jobs:
           grep -F "native-code: 'arm64-v8a'" manifest.txt
           python3 tests/verify_release.py "$apk"
           sha256sum "$apk" > "$apk.sha256"
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
-        with:
-          name: AwadSoft-3.1.0-arm64
-          path: AwadSoft-*.apk*
-          if-no-files-found: error
       - name: Build the same source for the CI emulator
         run: |
           dotnet publish mobile -c Release -p:RuntimeIdentifiers=android-x64 -r android-x64
@@ -79,4 +78,12 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
-          script: python3 tests/android_smoke.py
+          script: |
+            python3 tests/android_smoke.py
+            if adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a; then adb uninstall com.qatfarm.mobile && python3 tests/android_smoke.py mobile/bin/Release/net10.0-android36.0/android-arm64/publish/*-Signed.apk; fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_release
+        with:
+          name: AwadSoft-3.1.0-arm64
+          path: AwadSoft-*.apk*
+          if-no-files-found: error
