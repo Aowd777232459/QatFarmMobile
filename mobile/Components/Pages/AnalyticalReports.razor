@@ -51,6 +51,12 @@ else
                 }
                 <label>البيان التفصيلي</label><input class="form-control" maxlength="200" @bind="movementMemo" />
                 <label>رقم السند / مرجع الإثبات (فريد للمزرعة)</label><input class="form-control" maxlength="80" @bind="movementRef" />
+                @if(movementKind is "advance" or "obligation" or "payout" or "repayment"){
+                    <label>الحساب الذي خرج منه أو دخل إليه المبلغ</label>
+                    <select class="form-control" @bind="movementAccount">
+                        <option value="">اختر الحساب</option><option value="cash">صندوق المزرعة</option><option value="bank">بنك المزرعة</option><option value="personal">أموال المالك الشخصية</option>
+                    </select>
+                }
                 <label>مصدر التمويل / جهة الاستلام</label><input class="form-control" maxlength="120" @bind="movementSource" />
                 <button class="btn primary" disabled="@busy" @onclick="SaveMovement">حفظ السند</button>
             </details>
@@ -116,7 +122,7 @@ else
     private int own=100,share=0;
     private decimal initialLoss,opening,newLoss,closing,partnerOpening,partnerClosing,movementAmount,partnerFunded;
     private DateTime movementDate=DateTime.Today;
-    private string movementKind="advance",movementMemo="",movementRef="",movementSource="";
+    private string movementKind="advance",movementMemo="",movementRef="",movementSource="",movementAccount="";
     private List<PartnerEntry> partnerRows=[],allPartner=[];
     private static string BalanceText(decimal a)=>a==0?"صفر":(a>0?"له ":"عليه ")+M(Math.Abs(a));
     private string periodType="day",message="";
@@ -147,6 +153,7 @@ else
     }
     private async Task SaveMovement(){
         if(busy||!Session.CanRecordPayments||policy is null)return;
+        if((movementKind is "advance" or "obligation" or "payout" or "repayment") && movementAccount is not ("cash" or "bank" or "personal")){message="حدد الحساب النقدي أو الأموال الشخصية.";return;}
         if(movementAmount<=0||movementAmount!=FarmSettlement.Money(movementAmount)||movementDate.Date<policy.StartDate.Date||
             movementDate.Date>DateTime.Today||string.IsNullOrWhiteSpace(movementMemo)||string.IsNullOrWhiteSpace(movementRef)||string.IsNullOrWhiteSpace(movementSource)||
             (movementKind=="capital"&&(partnerFunded<0||partnerFunded>movementAmount||partnerFunded!=FarmSettlement.Money(partnerFunded)))){
@@ -161,8 +168,8 @@ else
                 throw new InvalidOperationException("الرصيد الافتتاحي يسجل مرة واحدة في تاريخ بداية التصفية.");
             var row=new FarmPartnerMovement{FarmId=farmId,Day=movementDate.Date,Kind=movementKind,Amount=movementAmount,
                 PartnerFunded=movementKind=="capital"?partnerFunded:0,Memo=movementMemo.Trim(),Reference=movementRef.Trim(),
-                FundingSource=movementSource.Trim(),UserId=Session.CurrentUser!.Id};
-            await db.InsertAsync(row);loaded=false;movementAmount=0;partnerFunded=0;movementMemo="";movementRef="";movementSource="";
+                FundingSource=movementSource.Trim(),FundingAccount=movementKind is "advance" or "obligation" or "payout" or "repayment"?movementAccount:"",UserId=Session.CurrentUser!.Id};
+            await db.InsertAsync(row);loaded=false;movementAmount=0;partnerFunded=0;movementMemo="";movementRef="";movementSource="";movementAccount="";
             message="تم تسجيل السند في الحساب الجاري، دون تحميله على رأس البيع.";
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
