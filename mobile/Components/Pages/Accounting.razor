@@ -68,7 +68,7 @@ else
 
     private long Revenue => balances.Where(x=>x.Code.StartsWith("4")).Sum(x=>x.Cr-x.Dr);
     private long Costs => balances.Where(x=>x.Code.StartsWith("5")).Sum(x=>x.Dr-x.Cr);
-    private static string Money(long cents) => (cents/100m).ToString("N2");
+    private static string Money(long cents) => (cents/100m).ToString("N2")+" — "+FarmSettlement.Words(cents/100m);
     protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments) await Load();}
 
     private async Task Load()
@@ -83,6 +83,19 @@ else
             var db=await Database.GetAsync();
             await db.CreateTableAsync<LedgerVoucher>();
             var all=await db.QueryAsync<Posting>(Ledger.JournalSql, until.AddDays(1).Ticks);
+            await db.CreateTableAsync<FarmSettlementPolicy>();
+            await db.CreateTableAsync<FarmPartnerMovement>();
+            var policies=await db.Table<FarmSettlementPolicy>().ToListAsync();
+            var invoices=await db.Table<SalesInvoice>().ToListAsync();
+            var costs=await db.Table<CultivationExpense>().ToListAsync();
+            var movements=await db.Table<FarmPartnerMovement>().ToListAsync();
+            foreach(var policy in policies)
+            {
+                var lines=FarmSettlement.Calculate(invoices.Where(x=>x.InvoiceDate.Date<=until),costs.Where(x=>x.ExpenseDate.Date<=until),policy);
+                var entries=PartnerSettlement.Calculate(lines,movements.Where(x=>x.Day.Date<=until),policy);
+                all.AddRange(PartnerLedger.Build(entries,policy));
+            }
+            all=all.OrderBy(x=>x.Day).ThenBy(x=>x.Memo).ToList();
             period=all.Where(x=>x.Day>=from.Ticks).ToList();
             balances=Ledger.Accounts.Keys.Select(code=>{
                 var opening=all.Where(x=>x.Day<from.Ticks).Sum(x=>(x.Debit==code?x.Cents:0)-(x.Credit==code?x.Cents:0));
