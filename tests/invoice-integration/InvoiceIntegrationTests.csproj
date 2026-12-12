@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="sqlite-net-pcl" Version="1.11.285" />
+    <Compile Include="$(AwadMobileSource)/Models/*.cs" Link="Models/%(Filename).cs" />
+    <Compile Include="$(AwadMobileSource)/Services/QatFarmService.cs;$(AwadMobileSource)/Services/AppSession.cs;$(AwadMobileSource)/Services/PasswordHasher.cs;$(AwadMobileSource)/Services/ArabicNumbers.cs" Link="App/%(Filename).cs" />
+  </ItemGroup>
+  <Target Name="NeedSource" BeforeTargets="CoreCompile" Condition="'$(AwadMobileSource)' == ''">
+     <Error Text="Set AwadMobileSource to the composed app directory from scripts/prepare_mobile.sh."/>
+  </Target>
+</Project>

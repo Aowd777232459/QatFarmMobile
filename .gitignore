@@ -1,0 +1,11 @@
+bin/
+obj/
+__pycache__/
+*.user
+*.apk
+*.aab
+*.jks
+*.keystore
+qa-arm64/
+qa-emulator/
+verified/

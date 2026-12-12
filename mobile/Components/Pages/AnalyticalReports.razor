@@ -78,6 +78,7 @@ else
         <h2>ملخص الفترة @from.ToString("yyyy/MM/dd") — @to.ToString("yyyy/MM/dd")</h2>
         <div class="stat-grid">
             <div class="stat-card"><span>إجمالي إيرادات المبيعات</span><strong>@M(rows.Sum(x=>x.Invoice.GrossAmount))</strong></div>
+            <div class="stat-card"><span>مقبوضات الفواتير حسب تاريخ القبض</span><strong>@M(collections.Total)</strong></div>
             <div class="stat-card"><span>خسائر مستردة</span><strong>@M(rows.Sum(x=>x.Recovery))</strong></div>
             <div class="stat-card"><span>خسائر مرحلة</span><strong>@M(closing)</strong></div>
             <div class="stat-card"><span>صافي العائد القابل للتوزيع</span><strong>@M(rows.Sum(x=>x.Distributable))</strong></div>
@@ -86,6 +87,8 @@ else
             <div class="stat-card"><span>استحقاق الشريك قبل المقاصة</span><strong>@M(rows.Sum(x=>x.PartnerRight))</strong></div>
         </div>
         <p>الرصيد الافتتاحي للخسائر: @M(opening) · الخسائر المضافة: @M(newLoss)</p>
+        <p>مقبوضات الفترة قد تشمل فواتير من فترات سابقة. لا تشمل السندات غير المرتبطة بفاتورة، لأن المزرعة لا يمكن تحديدها منها.</p>
+        @if(collections.UnreconciledInvoices.Count>0){<p role="status">توجد فواتير تحتاج إلى مطابقة المقبوضات: @string.Join("، ",collections.UnreconciledInvoices)</p>}
         <p>النتائج محسوبة من المستندات الحالية وليست إقفالًا نهائيًا. لا توزع مبالغ نقدية دون التحقق من التحصيل.</p>
         <h2>كشف الحساب الجاري للشريك والمقاصة</h2>
         <p>الرصيد الافتتاحي: @BalanceText(partnerOpening)</p>
@@ -132,6 +135,7 @@ else
     private string periodType="day",message="";
     private bool loaded,busy;
     private List<SettlementLine> rows=[];
+    private AnalyticalCollectionReport collections=new([],[]);
     private static string M(decimal amount)=>amount.ToString("N2")+" — "+FarmSettlement.Words(amount);
     protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments)farms=await Service.GetFarmsAsync(true);}
     private async Task ChangeFarm(ChangeEventArgs e){
@@ -187,7 +191,10 @@ else
             if(to<policy.StartDate.Date)throw new InvalidOperationException("الفترة تسبق تاريخ بدء التصفية.");
             if(from<policy.StartDate.Date)from=policy.StartDate.Date;
             var db=await Database.GetAsync();
-            var invoices=(await db.Table<SalesInvoice>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.Status==InvoiceStatus.Posted&&x.InvoiceDate.Date>=policy.StartDate.Date&&x.InvoiceDate.Date<=to).ToList();
+            var farmInvoices=await db.Table<SalesInvoice>().Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.Status==InvoiceStatus.Posted).ToListAsync();
+            var invoices=farmInvoices.Where(x=>x.InvoiceDate.Date>=policy.StartDate.Date&&x.InvoiceDate.Date<=to).ToList();
+            var payments=await db.QueryAsync<CustomerPayment>("SELECT p.* FROM CustomerPayments p JOIN SalesInvoices i ON i.Id=p.SalesInvoiceId WHERE p.IsDeleted=0 AND i.IsDeleted=0 AND i.Status=1 AND i.FarmId=?",farmId);
+            collections=AnalyticalCollections.Build(farmInvoices,payments,farmId,from,to);
             var costs=(await db.Table<CultivationExpense>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.ExpenseDate.Date>=policy.StartDate.Date&&x.ExpenseDate.Date<=to).ToList();
             var all=FarmSettlement.Calculate(invoices,costs,policy);
             rows=all.Where(x=>x.Invoice.InvoiceDate.Date>=from).ToList();
@@ -209,7 +216,7 @@ else
     private async Task Export(){
         if(busy)return;busy=true;
         try{if(!await Refresh()||policy is null)return;
-            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,from,to,rows,policy,opening,newLoss,closing,false,partnerRows,partnerOpening,partnerClosing);
+            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,from,to,rows,policy,opening,newLoss,closing,false,partnerRows,partnerOpening,partnerClosing,collections);
             await Pdf.SharePdfAsync(path,"التقرير المحاسبي التحليلي");
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
@@ -223,7 +230,13 @@ else
             if(idx==0)previous=-1;
             var related=allPartner.Skip(previous+1).Take(idx-previous).ToList();
             var previousBalance=previous>=0?allPartner[previous].Balance:0;
-            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,date,date,new[]{row},policy,row.Opening,row.AddedLoss,row.Closing,true,related,previousBalance,allPartner[idx].Balance);
+            var db=await Database.GetAsync();
+            var latest=await db.FindAsync<SalesInvoice>(row.Invoice.Id);
+            if(latest is null || latest.IsDeleted || latest.FarmId!=farmId || latest.Status!=InvoiceStatus.Posted)
+                throw new InvalidOperationException("الفاتورة غير متاحة. حدّث التقرير.");
+            var payments=await db.Table<CustomerPayment>().Where(x=>x.SalesInvoiceId==latest.Id&&!x.IsDeleted).ToListAsync();
+            var receiptHistory=AnalyticalCollections.Build(new[]{latest},payments,farmId,date,DateTime.Today);
+            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,date,date,new[]{row},policy,row.Opening,row.AddedLoss,row.Closing,true,related,previousBalance,allPartner[idx].Balance,receiptHistory);
             await Pdf.SharePdfAsync(path,"فاتورة تحليلية");
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }

@@ -33,20 +33,38 @@ else
         <p>الإيرادات @Money(Revenue) · المصروفات @Money(Costs) · صافي الربح أو الخسارة @Money(Revenue-Costs)</p>
         <h2>اليومية وكشف الحساب</h2>
         <label>الحساب <select @bind="selected"><option value="">جميع الحسابات</option>@foreach(var a in Ledger.Accounts){<option value="@a.Key">@a.Value</option>}</select></label>
-        @foreach(var p in period.Where(p=>selected=="" || p.Debit==selected || p.Credit==selected))
+        @if(selected.Length>0)
         {
-            <article class="data-card"><div><small>@(new DateTime(p.Day).ToString("yyyy-MM-dd"))</small>
-            <strong>@p.Memo · @Money(p.Cents)</strong>
-            <div>مدين @Ledger.Accounts[p.Debit] / دائن @Ledger.Accounts[p.Credit]</div></div></article>
+            var statement=Ledger.AccountStatement(history,selected,from.Ticks,until.AddDays(1).Ticks);
+            <p>الرصيد الافتتاحي: @Money(statement.Opening) · الرصيد الختامي: @Money(statement.Closing) (الموجب مدين)</p>
+            <p>حركة مدين: @Money(statement.Debit) · حركة دائن: @Money(statement.Credit)</p>
+            @foreach(var row in statement.Rows)
+            {
+                var posting=row.Posting;
+                <article class="data-card"><div><small>@(new DateTime(posting.Day).ToString("yyyy-MM-dd"))</small>
+                    <strong>@posting.Memo · @Money(posting.Cents)</strong>
+                    <div>@(posting.Debit==selected?"مدين":"دائن") · رصيد بعد الحركة: @Money(row.Running)</div>
+                </div></article>
+            }
+            @if(statement.Rows.Count==0){<p>لا توجد حركات لهذا الحساب خلال الفترة.</p>}
         }
-        @if(period.Count==0){<p>لا توجد حركات خلال الفترة.</p>}
+        else
+        {
+            @foreach(var p in period)
+            {
+                <article class="data-card"><div><small>@(new DateTime(p.Day).ToString("yyyy-MM-dd"))</small>
+                <strong>@p.Memo · @Money(p.Cents)</strong>
+                <div>مدين @Ledger.Accounts[p.Debit] / دائن @Ledger.Accounts[p.Credit]</div></div></article>
+            }
+            @if(period.Count==0){<p>لا توجد حركات خلال الفترة.</p>}
+        }
     }
     <h2>سند قيد يدوي</h2>
     <div class="card">
         <label>التاريخ <input type="date" @bind="day" /></label>
         <label>مدين <select @bind="debit">@foreach(var code in Ledger.ManualAccounts){<option value="@(code)">@Ledger.Accounts[code]</option>}</select></label>
         <label>دائن <select @bind="credit">@foreach(var code in Ledger.ManualAccounts){<option value="@(code)">@Ledger.Accounts[code]</option>}</select></label>
-        <label>المبلغ <input type="text" inputmode="decimal" @bind="amountText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(amountText,out var preview)?FarmSettlement.Words(preview):"أدخل مبلغًا صحيحًا")</small></label>
+        <label>المبلغ <input type="text" inputmode="decimal" @bind="amountText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(amountText,out var preview)?ArabicNumbers.Money(preview):"أدخل مبلغًا صحيحًا")</small></label>
         <label>البيان <input maxlength="200" @bind="memo" /></label>
         <button class="btn primary" disabled="@saving" @onclick="Save">ترحيل السند</button>
         @if(notice.Length>0){<p role="status">@notice</p>}
@@ -59,7 +77,7 @@ else
     private string amountText="";
     private decimal amount=>FarmSettlement.ReadAmountOrInvalid(amountText);
     private bool saving, loaded;
-    private List<Posting> period=[];
+    private List<Posting> period=[], history=[];
     private List<Balance> balances=[];
     private sealed record Balance(string Code, long Open, long Dr, long Cr)
     {
@@ -69,7 +87,7 @@ else
 
     private long Revenue => balances.Where(x=>x.Code.StartsWith("4")).Sum(x=>x.Cr-x.Dr);
     private long Costs => balances.Where(x=>x.Code.StartsWith("5")).Sum(x=>x.Dr-x.Cr);
-    private static string Money(long cents) => (cents/100m).ToString("N2")+" — "+FarmSettlement.Words(cents/100m);
+    private static string Money(long cents) => ArabicNumbers.Money(cents/100m);
     protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments) await Load();}
 
     private async Task Load()
@@ -97,6 +115,7 @@ else
                 all.AddRange(PartnerLedger.Build(entries,policy));
             }
             all=all.OrderBy(x=>x.Day).ThenBy(x=>x.Memo).ToList();
+            history=all;
             period=all.Where(x=>x.Day>=from.Ticks).ToList();
             balances=Ledger.Accounts.Keys.Select(code=>{
                 var opening=all.Where(x=>x.Day<from.Ticks).Sum(x=>(x.Debit==code?x.Cents:0)-(x.Credit==code?x.Cents:0));

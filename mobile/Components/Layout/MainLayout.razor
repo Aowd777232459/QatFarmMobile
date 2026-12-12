@@ -1,0 +1,139 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject AppSession Session
+@inject NavigationManager Navigation
+@inject QatFarmService Service
+
+<div class="app-shell awad-shell awad-@AwadAppearance.Theme font-@AwadAppearance.Font scale-@AwadAppearance.Size">
+ <div class="awad-watermark" aria-hidden="true"><strong>عواد سوفت</strong><small dir="ltr">AWAD SOFT</small></div>
+ <header class="topbar accounting-topbar">
+  <div class="brand-mini">
+   <img src="images/awad-mark.svg" alt="" />
+   <div><strong>عواد سوفت</strong><small dir="ltr">AWAD SOFT</small></div>
+  </div>
+  <div class="awad-header-actions">
+   @if(Session.CanRecordPayments)
+   {
+    <a class="icon-btn" href="/zakat">الإشعارات @if(pendingCount > 0){<b>@pendingCount</b>}</a>
+   }
+   <button class="icon-btn" @onclick="Logout">خروج</button>
+  </div>
+ </header>
+ <main class="content @(customTitle.Length > 0 ? "with-custom-title" : "")">
+  @if(customTitle.Length > 0){<h1 class="awad-page-title">@customTitle</h1>}
+  @if(pendingCount > 0 && Session.CanRecordPayments && currentPage != "zakat")
+  {
+   <div class="awad-zakat-banner">
+    <div>
+     <strong>@(IsFreshReminder ? "تذكير: زكاة بانتظار تأكيد الدفع" : "زكاة بانتظار تأكيد الدفع")</strong>
+     <span>@ArabicNumbers.Money(pendingAmount)</span>
+    </div>
+    <a class="btn primary small" href="/zakat">عرض الإشعارات</a>
+   </div>
+   @if(reminderVersion > 0)
+   {
+    <span class="awad-sr" role="alert" @key="reminderVersion">تذكير الزكاة المستحقة: @ArabicNumbers.Money(pendingAmount)</span>
+   }
+  }
+  @Body
+ </main>
+ <nav class="bottom-nav accounting-nav">
+  <NavLink href="/" Match="NavLinkMatch.All"><span class="nav-glyph">⌂</span><small>الرئيسية</small></NavLink>
+  <NavLink href="/cultivation"><span class="nav-glyph">▦</span><small>التربية</small></NavLink>
+  <NavLink class="center-nav-action" href="/invoice/new"><span>＋</span><small>فاتورة</small></NavLink>
+  <NavLink href="/customers"><span class="nav-glyph">◎</span><small>العملاء</small></NavLink>
+  <NavLink href="/more"><span class="nav-glyph">≡</span><small>المزيد</small></NavLink>
+ </nav>
+</div>
+
+@code {
+ private readonly CancellationTokenSource lifetime = new();
+ private string currentPage = "";
+ private string customTitle = "";
+ private int pendingCount, reminderVersion;
+ private decimal pendingAmount;
+ private bool reading, disposed, refreshRequested;
+ private DateTimeOffset lastReminder = DateTimeOffset.MinValue;
+ private bool IsFreshReminder => reminderVersion > 0 && DateTimeOffset.UtcNow - lastReminder < TimeSpan.FromMinutes(2);
+
+ protected override async Task OnInitializedAsync()
+ {
+     Navigation.LocationChanged += OnLocationChanged;
+     AwadAppearance.Changed += OnAppearanceChanged;
+     AwadZakatAlerts.PaymentConfirmed += OnPaymentConfirmed;
+     ReadPage();
+     _ = RefreshLoopAsync(lifetime.Token);
+     await RefreshAsync();
+ }
+ private void ReadPage()
+ {
+     currentPage = AwadAppearance.PageKey(Navigation.ToBaseRelativePath(Navigation.Uri));
+     customTitle = AwadAppearance.Title(currentPage);
+ }
+ private void OnAppearanceChanged() => _ = InvokeAsync(() =>
+ {
+     if(disposed) return;
+     ReadPage();
+     StateHasChanged();
+ });
+ private void OnLocationChanged(object? sender, LocationChangedEventArgs args) => _ = InvokeAsync(async () =>
+ {
+     if(disposed) return;
+     ReadPage();
+     StateHasChanged();
+     await RefreshAsync();
+ });
+ private void OnPaymentConfirmed() => _ = InvokeAsync(RefreshAsync);
+ private async Task RefreshLoopAsync(CancellationToken token)
+ {
+     using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+     try
+     {
+         while(await timer.WaitForNextTickAsync(token))
+             await InvokeAsync(RefreshAsync);
+     }
+     catch(OperationCanceledException) when(token.IsCancellationRequested) { }
+     catch(ObjectDisposedException) when(disposed) { }
+ }
+ private async Task RefreshAsync()
+ {
+     if(disposed || !Session.CanRecordPayments) return;
+     if(reading) { refreshRequested = true; return; }
+     reading = true;
+     try
+     {
+         do
+         {
+             refreshRequested = false;
+             var rows = await Service.GetPendingZakatAsync();
+             if(disposed || !Session.CanRecordPayments) return;
+             pendingCount = rows.Count;
+             pendingAmount = rows.Sum(row => row.Invoice.ZakatAmount);
+             var now = DateTimeOffset.UtcNow;
+             if(pendingCount > 0 && now - lastReminder >= TimeSpan.FromHours(AwadAppearance.ReminderHours))
+             {
+                 lastReminder = now;
+                 reminderVersion++;
+             }
+             if(pendingCount == 0) { lastReminder = DateTimeOffset.MinValue; reminderVersion = 0; }
+         } while(refreshRequested);
+     }
+     catch(InvalidOperationException) { /* No reminders during restart-required restore. */ }
+     catch(SQLite.SQLiteException) { /* Keep the previous reminder if the database is temporarily busy. */ }
+     finally
+     {
+         reading = false;
+         if(!disposed) StateHasChanged();
+     }
+ }
+ private void Logout() { Session.Logout(); Navigation.NavigateTo("/"); }
+ public void Dispose()
+ {
+     disposed = true;
+     Navigation.LocationChanged -= OnLocationChanged;
+     AwadAppearance.Changed -= OnAppearanceChanged;
+     AwadZakatAlerts.PaymentConfirmed -= OnPaymentConfirmed;
+     lifetime.Cancel();
+     lifetime.Dispose();
+ }
+}

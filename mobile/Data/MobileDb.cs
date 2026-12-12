@@ -10,6 +10,8 @@ public sealed class MobileDb
     private readonly SemaphoreSlim _gate = new(1, 1);
     private SQLiteAsyncConnection? _db;
     private bool _initialized;
+    private bool _restartRequired;
+    public string RestoreWarning { get; private set; } = "";
     private CancellationTokenSource? _archiveCancel;
     private Task? _archiveTask;
     public string DatabasePath => Path.Combine(FileSystem.AppDataDirectory, "QatFarmMobile.db3");
@@ -25,24 +27,41 @@ public sealed class MobileDb
         await _gate.WaitAsync();
         try
         {
+            if (_restartRequired)
+                throw new InvalidOperationException("تم تجهيز الاستعادة. أغلق التطبيق تمامًا ثم افتحه لتطبيقها.");
             if (_initialized) return;
+            var recovery=new DatabaseRecovery(DatabasePath);
+            try { await recovery.ApplyAsync(); }
+            catch(Exception)
+            {
+                // Recoverable failures leave the original ledger intact. If
+                // recovery itself could not complete, never open an ambiguous file.
+                if(recovery.HasPending || !File.Exists(DatabasePath)) throw;
+                RestoreWarning="تعذرت الاستعادة؛ بقيت بياناتك الحالية كما هي.";
+            }
             _db ??= new SQLiteAsyncConnection(DatabasePath,
                 SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.Create | SQLiteOpenFlags.SharedCache);
             await _db.EnableWriteAheadLoggingAsync();
-            await _db.CreateTablesAsync(CreateFlags.None,
-                typeof(AppUser), typeof(Farm), typeof(Customer), typeof(Creditor),
-                typeof(CultivationExpenseType), typeof(CultivationExpense),
-                typeof(CultivationDebtPayment), typeof(QatType), typeof(DailyExpenseType),
-                typeof(SalesInvoice), typeof(SalesInvoiceItem), typeof(InvoiceExpense),
-                typeof(CustomerPayment), typeof(AuditLog), typeof(SystemSetting),
-                typeof(LedgerVoucher), typeof(FarmSettlementPolicy), typeof(FarmPartnerMovement));
-            await SeedAsync(_db);
-            await LocalArchive.InstallAsync(_db);
+            await PrepareSchemaAsync(_db);
             _archiveCancel = new CancellationTokenSource();
             _archiveTask = LocalArchive.RunAsync(_db, _archiveCancel.Token);
+            _ = SalesNetwork.RunAsync(_db, _archiveCancel.Token);
             _initialized = true;
         }
         finally { _gate.Release(); }
+    }
+
+    private static async Task PrepareSchemaAsync(SQLiteAsyncConnection db)
+    {
+        await db.CreateTablesAsync(CreateFlags.None,
+            typeof(AppUser), typeof(Farm), typeof(Customer), typeof(Creditor),
+            typeof(CultivationExpenseType), typeof(CultivationExpense), typeof(CultivationDebtPayment),
+            typeof(QatType), typeof(DailyExpenseType), typeof(SalesInvoice), typeof(SalesInvoiceItem),
+            typeof(InvoiceExpense), typeof(CustomerPayment), typeof(AuditLog), typeof(SystemSetting),
+            typeof(LedgerVoucher), typeof(FarmSettlementPolicy), typeof(FarmPartnerMovement));
+        await SeedAsync(db);
+        await LocalArchive.InstallAsync(db);
+        await SalesNetwork.InstallAsync(db);
     }
 
     private static async Task SeedAsync(SQLiteAsyncConnection db)
@@ -86,93 +105,45 @@ public sealed class MobileDb
 
     public async Task<string> CreateBackupSnapshotAsync()
     {
-        var db=await GetAsync();
-        var path=Path.Combine(FileSystem.CacheDirectory,$"QatFarmBackup-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.db3");
-        await db.ExecuteAsync("VACUUM INTO ?",path);
-        await ValidateBackupAsync(path);
-        return path;
-    }
-
-    private static async Task ValidateBackupAsync(string path)
-    {
-        var check=new SQLiteAsyncConnection(path,SQLiteOpenFlags.ReadOnly);
+        await InitializeAsync();
+        await _gate.WaitAsync();
+        string? path=null;
         try
         {
-            if(await check.ExecuteScalarAsync<string>("PRAGMA integrity_check")!="ok")
-                throw new InvalidDataException("ملف النسخة الاحتياطية تالف.");
-            foreach(var table in new[]{"AppUsers","Farms","Customers","Creditors","SalesInvoices","SalesInvoiceItems",
-                "InvoiceExpenses","CultivationExpenses","CustomerPayments","CultivationDebtPayments"})
-            {
-                if(await check.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",table)!=1)
-                    throw new InvalidDataException("النسخة لا تنتمي إلى قاعدة بيانات المزرعة المعتمدة: "+table);
-            }
-            if(await check.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM AppUsers WHERE Role=0 AND IsActive=1 AND IsDeleted=0")==0)
-                throw new InvalidDataException("النسخة لا تحتوي مديرًا نشطًا.");
+            if(_restartRequired || _db is null)
+                throw new InvalidOperationException("أعد تشغيل التطبيق قبل إنشاء نسخة احتياطية.");
+            path=Path.Combine(FileSystem.CacheDirectory,$"AwadSoftBackup-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.db3");
+            await _db.ExecuteAsync("VACUUM INTO ?",path);
+            await DatabaseRecovery.ValidateAsync(path);
+            return path;
         }
-        finally{await check.CloseAsync();}
-    }
-
-    private async Task StopArchiveAsync()
-    {
-        _archiveCancel?.Cancel();
-        if(_archiveTask is not null)await _archiveTask;
-        _archiveCancel?.Dispose();_archiveCancel=null;_archiveTask=null;
-    }
-
-    private void RemoveSidecars()
-    {
-        foreach(var suffix in new[]{"-wal","-shm","-journal"})
-            if(File.Exists(DatabasePath+suffix))File.Delete(DatabasePath+suffix);
+        catch { if(path is not null && File.Exists(path)) File.Delete(path); throw; }
+        finally { _gate.Release(); }
     }
 
     public async Task ReplaceDatabaseAsync(Stream source)
     {
         await InitializeAsync();
-        var temp=DatabasePath+".import-"+Guid.NewGuid().ToString("N");
-        var previous=DatabasePath+".before-import-"+Guid.NewGuid().ToString("N");
-        bool replaced=false, savedPrevious=false;
+        await _gate.WaitAsync();
         try
         {
-            await using(var output=File.Create(temp))await source.CopyToAsync(output);
-            await ValidateBackupAsync(temp);
-            await _gate.WaitAsync();
-            try
-            {
-                await StopArchiveAsync();
-                if(_db is null)throw new InvalidOperationException("تعذر فتح قاعدة البيانات الحالية.");
-                await _db.ExecuteAsync("VACUUM INTO ?",previous);
-                savedPrevious=true;
-                await _db.CloseAsync();_db=null;_initialized=false;
-                RemoveSidecars();
-                File.Move(temp,DatabasePath,true);
-                replaced=true;
-            }
-            finally{_gate.Release();}
-            await InitializeAsync();
-        }
-        catch
-        {
-            if(savedPrevious)
-            {
-                await _gate.WaitAsync();
+            if(_restartRequired) throw new InvalidOperationException("الاستعادة جاهزة بالفعل؛ أعد تشغيل التطبيق.");
+            // Upgrade and inspect the isolated file first. No schema change or
+            // file replacement touches the currently open ledger.
+            await new DatabaseRecovery(DatabasePath).StageAsync(source,async path=>{
+                await DatabaseRecovery.ValidateAsync(path);
+                var candidate=new SQLiteAsyncConnection(path,SQLiteOpenFlags.ReadWrite);
                 try
                 {
-                    await StopArchiveAsync();
-                    if(_db is not null){await _db.CloseAsync();_db=null;}
-                    _initialized=false;
-                    RemoveSidecars();
-                    File.Copy(previous,DatabasePath,true);
+                    await candidate.ExecuteScalarAsync<string>("PRAGMA journal_mode=DELETE");
+                    await PrepareSchemaAsync(candidate);
                 }
-                finally{_gate.Release();}
-                await InitializeAsync();
-            }
-            else if(!replaced && _initialized && _archiveTask is null && _db is not null)
-            {
-                _archiveCancel=new CancellationTokenSource();
-                _archiveTask=LocalArchive.RunAsync(_db,_archiveCancel.Token);
-            }
-            throw;
+                finally { await candidate.CloseAsync(); }
+                DatabaseRecovery.RemoveIdleSidecars(path);
+            });
+            _restartRequired=true;
+            _archiveCancel?.Cancel();
         }
-        finally{if(File.Exists(temp))File.Delete(temp);}
+        finally { _gate.Release(); }
     }
 }

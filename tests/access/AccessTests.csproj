@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="sqlite-net-pcl" Version="1.11.285" />
+    <Compile Include="../../mobile/Services/AppSession.cs" Link="AppSession.cs" />
+    <Compile Include="$(IntermediateOutputPath)DomainModels.cs" Link="DomainModels.cs" />
+    <Compile Include="$(IntermediateOutputPath)PasswordHasher.cs" Link="PasswordHasher.cs" />
+  </ItemGroup>
+  <Target Name="ReadBaseTypes" BeforeTargets="CoreCompile">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Exec Command="unzip -p &quot;$(MSBuildProjectDirectory)/../../QatFarmMobile_Source_1.2.1_FIXED.zip&quot; '*/Models/DomainModels.cs' &gt; &quot;$(IntermediateOutputPath)DomainModels.cs&quot;" />
+    <Exec Command="unzip -p &quot;$(MSBuildProjectDirectory)/../../QatFarmMobile_Source_1.2.1_FIXED.zip&quot; '*/Services/PasswordHasher.cs' &gt; &quot;$(IntermediateOutputPath)PasswordHasher.cs&quot;" />
+  </Target>
+</Project>

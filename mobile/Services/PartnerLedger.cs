@@ -11,10 +11,11 @@ public static class PartnerLedger
         {
             void Add(string debit,string credit,decimal amount,string suffix="")
             {
+                amount=FarmSettlement.Money(amount);
                 if(amount==0)return;
                 if(amount<0){(debit,credit)=(credit,debit);amount=-amount;}
                 result.Add(new Posting{Day=e.Day.Ticks,Debit=debit,Credit=credit,
-                    Cents=checked((long)(FarmSettlement.Money(amount)*100)),
+                    Cents=checked((long)(amount*100)),
                     Memo="مزرعة "+policy.FarmId+" — "+e.Memo+" — "+e.Reference+suffix});
             }
             if(e.Movement is null){Add("303","203",e.Effect);continue;}

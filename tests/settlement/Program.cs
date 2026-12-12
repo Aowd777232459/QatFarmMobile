@@ -46,6 +46,35 @@ foreach(var input in new[]{"١٥٬٠٠٠٫٥٠","۱۵۰۰۰.۵۰","15,000.50","1
 foreach(var input in new[]{"1,5","١٢٫٣٤٥","-50","1e3","", "99999999999999999999999"})
     if(FarmSettlement.TryReadAmount(input,out _))throw new Exception("Accepted invalid input: "+input);
 if(!FarmSettlement.TryReadAmount("٠",out var zero)||zero!=0)throw new Exception("Arabic zero");
+var outsider=Invoice(20,20000,0,0);
+outsider.FarmId=2;
+var dateBefore=Invoice(21,20000,0,0,-1);
+var unposted=Invoice(22,20000,0,0);
+unposted.Status=InvoiceStatus.Cancelled;
+var mixedPolicy=PartnerSettlement.Calculate(new[]{a,a with { Invoice=outsider },
+    a with { Invoice=dateBefore }, a with { Invoice=unposted }},Array.Empty<FarmPartnerMovement>(),p);
+Eq(mixedPolicy.Count,1,"partner statement rejects cross-farm and excluded invoice entries");
+var micro=new FarmPartnerMovement{Id=50,FarmId=1,Day=start,Kind="advance",Amount=.005m,FundingAccount="cash"};
+var microRepayment=new FarmPartnerMovement{Id=51,FarmId=1,Day=start,Kind="repayment",Amount=.005m,FundingAccount="cash"};
+var microEntries=PartnerSettlement.Calculate(Array.Empty<SettlementLine>(),new[]{micro,microRepayment},p);
+var microPostings=PartnerLedger.Build(microEntries,p);
+Eq(microEntries[0].Balance,-.01m,"historic fractional advance rounded per posting");
+Eq(microEntries[1].Balance,0,"historic fractional refund offsets with symmetric cents");
+Eq(microPostings[0].Cents,1,"round before posting");
+var statementData=new[]{
+    new Posting{Day=1,Memo="capital",Debit="101",Credit="301",Cents=100},
+    new Posting{Day=2,Memo="receipt",Debit="101",Credit="110",Cents=40},
+    new Posting{Day=2,Memo="payment",Debit="201",Credit="101",Cents=20},
+    new Posting{Day=2,Memo="bank",Debit="102",Credit="110",Cents=200},
+    new Posting{Day=3,Memo="next day",Debit="101",Credit="110",Cents=300}};
+var cashStatement=Ledger.AccountStatement(statementData,"101",2,3);
+Eq(cashStatement.Opening,100,"cash statement opening");
+Eq(cashStatement.Debit,40,"cash statement debit");
+Eq(cashStatement.Credit,20,"cash statement credit");
+Eq(cashStatement.Rows.Count,2,"other account and next day excluded");
+Eq(cashStatement.Rows[0].Running,80,"cash statement running after payment");
+Eq(cashStatement.Rows[1].Running,120,"cash statement running after receipt");
+Eq(cashStatement.Closing,120,"cash statement closing");
 Console.WriteLine("Settlement and integrated ledger scenarios passed.");
 
 namespace SQLite {

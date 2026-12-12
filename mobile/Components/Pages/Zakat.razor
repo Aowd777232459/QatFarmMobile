@@ -1,0 +1,72 @@
+@page "/zakat"
+@inject QatFarmService Service
+@inject AppSession Session
+
+<h1>إشعارات الزكاة</h1>
+@if(!Session.CanRecordPayments)
+{
+ <div class="alert danger">عرض مبالغ الزكاة وتأكيد الدفع متاح للمدير والمحاسب.</div>
+}
+else
+{
+ @if(!string.IsNullOrEmpty(message)){<div class="alert @(ok ? "success" : "danger")" role="status">@message</div>}
+ @if(loaded)
+ {
+  <div class="summary-strip"><span>الزكاة المستحقة: <b>@ArabicNumbers.Money(rows.Sum(x => x.Invoice.ZakatAmount))</b></span></div>
+  @if(rows.Count == 0){<p>لا توجد زكاة بانتظار تأكيد الدفع.</p>}
+  <div class="card-list">
+   @foreach(var row in rows)
+   {
+    <div class="data-card" @key="row.Invoice.Id">
+     <div class="grow"><strong>@row.Invoice.InvoiceNumber</strong><small>@row.FarmName — @row.Invoice.InvoiceDate.ToString("yyyy/MM/dd")</small>
+      <div class="money-line">@ArabicNumbers.Money(row.Invoice.ZakatAmount)</div>
+     </div>
+     <button class="btn small primary" disabled="@busy" @onclick="() => Start(row)">تأكيد الدفع</button>
+    </div>
+   }
+  </div>
+ }
+ @if(selected is not null)
+ {
+  <div class="modal-backdrop"><div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-zakat-title">
+   <h2 id="confirm-zakat-title">تأكيد دفع الزكاة</h2>
+   <p>@ArabicNumbers.Money(selected.Invoice.ZakatAmount)</p>
+   <p>أكد فقط بعد دفع هذا المبلغ فعليًا. لا ينفذ النظام الدفع.</p>
+   <label for="zakat-reference">رقم السند أو المرجع (اختياري)</label>
+   <input id="zakat-reference" class="form-control" maxlength="100" @bind="reference" />
+   <div class="actions"><button class="btn primary" disabled="@busy" @onclick="ConfirmAsync">تم الدفع</button><button class="btn ghost" disabled="@busy" @onclick="Close">إلغاء</button></div>
+  </div></div>
+ }
+}
+
+@code {
+ private List<InvoiceListRow> rows = [];
+ private InvoiceListRow? selected;
+ private string? reference, message;
+ private bool ok, busy, loaded;
+ protected override async Task OnInitializedAsync()
+ {
+     if(!Session.CanRecordPayments) return;
+     try { await LoadAsync(); }
+     catch(Exception) { message = "تعذر فتح سجل الزكاة. أعد المحاولة."; }
+ }
+ private async Task LoadAsync() { rows = await Service.GetPendingZakatAsync(); loaded = true; }
+ private void Start(InvoiceListRow row) { selected = row; reference = null; message = null; }
+ private void Close() { selected = null; reference = null; }
+ private async Task ConfirmAsync()
+ {
+     if(selected is null || busy || !Session.CanRecordPayments) return;
+     busy = true;
+     try
+     {
+         await Service.ConfirmZakatPaidAsync(selected.Invoice.Id, reference?.Trim());
+         ok = true; message = "تم تأكيد دفع الزكاة."; Close();
+         AwadZakatAlerts.NotifyPaymentConfirmed();
+         try { await LoadAsync(); }
+         catch(Exception) { loaded = false; message = "تم التأكيد. أعد فتح الصفحة لتحديث السجل."; }
+     }
+     catch(InvalidOperationException ex) { ok = false; message = ex.Message; Close(); }
+     catch(Exception) { ok = false; message = "تعذر تأكيد الدفع. تحقق من السجل قبل إعادة المحاولة."; Close(); }
+     finally { busy = false; }
+ }
+}
