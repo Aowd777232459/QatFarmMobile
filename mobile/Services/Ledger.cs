@@ -37,6 +37,31 @@ public static class Ledger
     // Control accounts are reconciled to their operational documents.
     public static readonly string[] ManualAccounts = ["101","102","301","302","402","504"];
 
+    public sealed record StatementRow(Posting Posting,long Running);
+    public sealed record Statement(long Opening, long Debit, long Credit, long Closing, IReadOnlyList<StatementRow> Rows);
+    public static Statement AccountStatement(IEnumerable<Posting> entries,string account,long from,long untilExclusive)
+    {
+        if(!Accounts.ContainsKey(account) || from>=untilExclusive)
+            throw new ArgumentException("الحساب أو الفترة غير صالحة.");
+        var matching=entries.Where(x=>x.Day<untilExclusive&&(x.Debit==account||x.Credit==account))
+            .OrderBy(x=>x.Day).ThenBy(x=>x.Memo,StringComparer.Ordinal).ThenBy(x=>x.Debit,StringComparer.Ordinal)
+            .ThenBy(x=>x.Credit,StringComparer.Ordinal).ThenBy(x=>x.Cents).ToList();
+        long Delta(Posting p)=>(p.Debit==account?p.Cents:0)-(p.Credit==account?p.Cents:0);
+        long opening=matching.Where(p=>p.Day<from).Sum(Delta), running=opening, debit=0, credit=0;
+        var rows=new List<StatementRow>();
+        foreach(var p in matching.Where(x=>x.Day>=from))
+        {
+            checked
+            {
+                if(p.Debit==account)debit+=p.Cents;
+                if(p.Credit==account)credit+=p.Cents;
+                running+=Delta(p);
+            }
+            rows.Add(new(p,running));
+        }
+        return new(opening,debit,credit,running,rows);
+    }
+
     public const string JournalSql = """
     WITH invoices AS (
       SELECT * FROM SalesInvoices WHERE IsDeleted=0 AND Status=1

@@ -83,8 +83,8 @@ replace("        var old = model.Id == 0 ? null : JsonSerializer.Serialize(invoi
             if (invoice.IsDeleted || invoice.Status != InvoiceStatus.Posted)
                 throw new InvalidOperationException("لا يمكن تعديل فاتورة محذوفة أو ملغاة.");
             if (tx.Table<CustomerPayment>().Any(p => !p.IsDeleted && p.SalesInvoiceId == invoice.Id) &&
-                (invoice.CustomerId != model.CustomerId || invoice.AmountPaid != model.AmountPaid))
-                throw new InvalidOperationException("للفاتورة سندات قبض مسجلة. لا تغيّر العميل أو المقبوض من الفاتورة؛ أعد فتحها لتحديث الأرقام.");
+                (invoice.CustomerId != model.CustomerId || invoice.AmountPaid != model.AmountPaid || invoice.InvoiceDate.Date != model.InvoiceDate.Date))
+                throw new InvalidOperationException("للفاتورة سندات قبض مسجلة. لا تغيّر العميل أو تاريخ البيع أو المقبوض من الفاتورة؛ أعد فتحها لتحديث الأرقام.");
             if (invoice.ZakatStatus == ZakatPaymentStatus.Paid && invoice.ZakatAmount != model.ZakatAmount)
                 throw new InvalidOperationException("توجد دفعة زكاة مؤكدة لهذه الفاتورة. لا يمكن تغيير الزكاة من شاشة البيع.");
         }

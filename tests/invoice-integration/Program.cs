@@ -42,6 +42,9 @@ try
 
     input.Id=id;input.AmountPaid=0;await Reject(()=>svc.SaveInvoiceAsync(input));
     Check((await db.GetAsync<SalesInvoice>(id)).AmountPaid==40000,"stale edit cannot discard receipts");
+    input.AmountPaid=40000; input.InvoiceDate=input.InvoiceDate.AddDays(1);
+    await Reject(()=>svc.SaveInvoiceAsync(input));
+    input.InvoiceDate=input.InvoiceDate.AddDays(-1); input.AmountPaid=0;
     await db.ExecuteAsync("CREATE TRIGGER simulate_write_failure BEFORE INSERT ON SalesInvoiceItems BEGIN SELECT RAISE(ABORT, 'fixture'); END");
     input.Id=0;
     try {await svc.SaveInvoiceAsync(input);throw new Exception("Expected SQLite error");}

@@ -36,6 +36,7 @@ jobs:
         run: |
           python3 tests/test_ledger.py
           python3 -m unittest discover -s sync -p 'test_*.py'
+          bash sync/qa/verify_client.sh
           while IFS= read -r -d '' test_project; do
             dotnet run --project "$test_project" -p:AwadMobileSource="$(dirname "$project")"
           done < <(find tests -name '*.csproj' -print0)
