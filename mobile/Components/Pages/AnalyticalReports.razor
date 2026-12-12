@@ -191,10 +191,10 @@ else
             var costs=(await db.Table<CultivationExpense>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.ExpenseDate.Date>=policy.StartDate.Date&&x.ExpenseDate.Date<=to).ToList();
             var all=FarmSettlement.Calculate(invoices,costs,policy);
             rows=all.Where(x=>x.Invoice.InvoiceDate.Date>=from).ToList();
-            decimal lossOnInvoice(SettlementLine x)=>Math.Max(0,FarmSettlement.Money(x.Invoice.TotalExpenses+x.Invoice.ZakatAmount-x.Invoice.GrossAmount));
-            opening=FarmSettlement.Money(policy.OpeningLoss+costs.Where(c=>c.ExpenseDate.Date<from).Sum(c=>Math.Max(0,c.Amount))
+            decimal lossOnInvoice(SettlementLine x)=>FarmSettlement.Money(x.Closing-x.Opening+x.Recovery);
+            opening=FarmSettlement.Money(policy.OpeningLoss+costs.Where(c=>c.ExpenseDate.Date<from).Sum(c=>FarmSettlement.Money(Math.Max(0,c.Amount)))
                 +all.Where(x=>x.Invoice.InvoiceDate.Date<from).Sum(lossOnInvoice)-all.Where(x=>x.Invoice.InvoiceDate.Date<from).Sum(x=>x.Recovery));
-            newLoss=FarmSettlement.Money(costs.Where(c=>c.ExpenseDate.Date>=from).Sum(c=>Math.Max(0,c.Amount))+rows.Sum(lossOnInvoice));
+            newLoss=FarmSettlement.Money(costs.Where(c=>c.ExpenseDate.Date>=from).Sum(c=>FarmSettlement.Money(Math.Max(0,c.Amount)))+rows.Sum(lossOnInvoice));
             closing=FarmSettlement.Money(opening+newLoss-rows.Sum(x=>x.Recovery));
             await db.CreateTableAsync<FarmPartnerMovement>();
             var movements=(await db.Table<FarmPartnerMovement>().ToListAsync()).Where(x=>x.FarmId==farmId&&x.Day.Date<=to);
@@ -223,7 +223,7 @@ else
             if(idx==0)previous=-1;
             var related=allPartner.Skip(previous+1).Take(idx-previous).ToList();
             var previousBalance=previous>=0?allPartner[previous].Balance:0;
-            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,date,date,new[]{row},policy,row.Opening,0,row.Closing,true,related,previousBalance,allPartner[idx].Balance);
+            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,date,date,new[]{row},policy,row.Opening,FarmSettlement.Money(row.Closing-row.Opening+row.Recovery),row.Closing,true,related,previousBalance,allPartner[idx].Balance);
             await Pdf.SharePdfAsync(path,"فاتورة تحليلية");
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
