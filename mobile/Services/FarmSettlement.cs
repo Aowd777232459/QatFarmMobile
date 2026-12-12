@@ -19,6 +19,29 @@ public sealed record SettlementLine(SalesInvoice Invoice, decimal Opening, decim
 public static class FarmSettlement
 {
     public static decimal Money(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
+
+    // Accept Arabic-Indic, Eastern Arabic-Indic and ASCII digits independently of device locale.
+    // A decimal separator is a dot or Arabic decimal mark; grouping must be unambiguous.
+    public static bool TryReadAmount(string? input, out decimal amount)
+    {
+        amount=0;
+        if(string.IsNullOrWhiteSpace(input))return false;
+        var normalized=new System.Text.StringBuilder();
+        foreach(var c in input.Trim())
+        {
+            if(c>='٠'&&c<='٩')normalized.Append((char)('0'+c-'٠'));
+            else if(c>='۰'&&c<='۹')normalized.Append((char)('0'+c-'۰'));
+            else if(c=='٫')normalized.Append('.');
+            else if(c=='٬')normalized.Append(',');
+            else normalized.Append(c);
+        }
+        var s=normalized.ToString();
+        if(!System.Text.RegularExpressions.Regex.IsMatch(s,@"^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]{1,2})?$"))return false;
+        return decimal.TryParse(s,System.Globalization.NumberStyles.AllowDecimalPoint|System.Globalization.NumberStyles.AllowThousands,
+            System.Globalization.CultureInfo.InvariantCulture,out amount) && amount<=long.MaxValue/100m;
+    }
+    public static decimal ReadAmountOrInvalid(string? input)=>TryReadAmount(input,out var amount)?amount:-1m;
+
     // Expenses before StartDate belong to the explicitly reconciled opening balance.
     // Same-day cultivation costs are recognized before sales. Drafts and cancellations never earn rights.
     public static List<SettlementLine> Calculate(IEnumerable<SalesInvoice> invoices,
