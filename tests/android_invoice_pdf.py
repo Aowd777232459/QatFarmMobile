@@ -94,6 +94,22 @@ class Ui:
         y = (top + bottom) / 2
         return 0 < y < self.height and (not form or self.height * .16 < y < self.height * .82)
 
+    def content_indexes(self, nodes):
+        controls = {"android.widget.EditText", "android.widget.Spinner", "android.widget.Button", "android.widget.CheckBox"}
+        return [i for i, node in enumerate(nodes) if self.visible(node, form=True)
+                and node.get("class") != "android.webkit.WebView"
+                and (len(node) == 0 or node.get("class") in controls)
+                and (node.get("text") or node.get("content-desc") or node.get("class") in controls)]
+
+    def direction_for(self, nodes, target_indexes, fallback="down"):
+        visible_indexes = self.content_indexes(nodes)
+        if target_indexes and visible_indexes:
+            if min(target_indexes) > max(visible_indexes):
+                return "down"
+            if max(target_indexes) < min(visible_indexes):
+                return "up"
+        return fallback
+
     def find(self, label, exact=True, direction="down", timeout=75, clickable=False, section=None):
         deadline = time.monotonic() + timeout
         previous = None
@@ -108,12 +124,7 @@ class Ui:
             candidates = [n for _, n in targets if self.visible(n, form=not navigation)]
             if candidates:
                 return min(candidates, key=lambda n: (n.get("clickable") != "true", bounds(n)[3] - bounds(n)[1]))
-            visible_indexes = [i for i, n in enumerate(nodes) if self.visible(n, form=True)]
-            if targets and visible_indexes:
-                if min(i for i, _ in targets) > max(visible_indexes):
-                    current_direction = "down"
-                elif max(i for i, _ in targets) < min(visible_indexes):
-                    current_direction = "up"
+            current_direction = self.direction_for(nodes, [i for i, _ in targets], current_direction)
             signature = tuple((n.get("text"), n.get("bounds")) for n in nodes if self.visible(n))
             unchanged = unchanged + 1 if signature == previous else 0
             previous = signature
@@ -144,18 +155,24 @@ class Ui:
         if section:
             self.section(section)
         deadline = time.monotonic() + 75
+        current_direction = "down"
         while time.monotonic() < deadline:
             root = live_tree()
             nodes = list(root.iter("node"))
             scoped = scoped_nodes(nodes, section)
-            labels = [(i, n) for i, n in scoped if self.visible(n, form=True) and
-                      (matches(n, label) or (n.get("class") == "android.widget.EditText" and matches(n, label, False)))]
+            labels = [(i, n) for i, n in scoped if matches(n, label) or
+                      (n.get("class") == "android.widget.EditText" and matches(n, label, False))]
+            target_indexes = []
             for index, node in labels:
                 candidates = ([node] if node.get("class") == "android.widget.EditText" else [])
                 candidates += [n for n in node.iter("node") if n is not node and n.get("class") == "android.widget.EditText"]
                 following = next((n for i, n in scoped if i > index and n.get("class") == "android.widget.EditText"), None)
                 if following is not None:
                     candidates.append(following)
+                if candidates:
+                    target_indexes.append(index)
+                if not self.visible(node, form=True):
+                    continue
                 control = next((n for n in candidates if self.visible(n, form=True)), None)
                 if control is None:
                     continue
@@ -172,7 +189,8 @@ class Ui:
                 adb("shell", "input", "text", value)
                 adb("shell", "input", "keyevent", "KEYCODE_BACK")
                 return
-            self.swipe("down", .25)
+            current_direction = self.direction_for(nodes, target_indexes, current_direction)
+            self.swipe(current_direction, .25)
         raise AssertionError(f"No editable Android field for {label!r}")
 
     def select(self, label, option, section=None):
