@@ -21,7 +21,7 @@ else
             <label>بداية التصفية</label><input type="date" @bind="startDate" />
             <label>نسبة الملكية الخاصة % (عدد صحيح)</label><InputNumber @bind-Value="own" />
             <label>نسبة حق المناصفة من حصة الشريك % (عدد صحيح)</label><InputNumber @bind-Value="share" />
-            <label>رصيد خسائر التربية الافتتاحي</label><InputNumber @bind-Value="initialLoss" />
+            <label>رصيد خسائر التربية الافتتاحي</label><input class="form-control" type="text" inputmode="decimal" @bind="initialLossText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(initialLossText,out var initialLossPreview)?M(initialLossPreview):"أدخل مبلغًا صحيحًا")</small>
             <button class="btn primary" disabled="@busy" @onclick="SavePolicy">اعتماد إعدادات التصفية</button>
         }
         @if(policy is not null)
@@ -42,12 +42,12 @@ else
                     <option value="opening-debt">رصيد افتتاحي على الشريك</option>
                 </select>
                 <label>تاريخ العملية</label><input type="date" @bind="movementDate" />
-                <label>@(movementKind=="capital"?"إجمالي تكلفة التطوير":"المبلغ")</label><InputNumber @bind-Value="movementAmount" />
+                <label>@(movementKind=="capital"?"إجمالي تكلفة التطوير":"المبلغ")</label><input class="form-control" type="text" inputmode="decimal" @bind="movementAmountText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(movementAmountText,out var movementAmountPreview)?M(movementAmountPreview):"أدخل مبلغًا صحيحًا")</small>
                 @if(movementKind=="capital"){
-                    <label>ما دفعه الشريك من أمواله الخاصة</label><InputNumber @bind-Value="partnerFunded" />
-                    <p>حصة المالك من التكلفة: @M(FarmSettlement.Money(movementAmount*policy.OwnerPercent/100))</p>
+                    <label>ما دفعه الشريك من أمواله الخاصة</label><input class="form-control" type="text" inputmode="decimal" @bind="partnerFundedText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(partnerFundedText,out var partnerFundedPreview)?M(partnerFundedPreview):"أدخل مبلغًا صحيحًا")</small>
+                    @if(movementAmount>=0){<p>حصة المالك من التكلفة: @M(FarmSettlement.Money(movementAmount*policy.OwnerPercent/100))</p>
                     <p>حصة الشريك من التكلفة: @M(movementAmount-FarmSettlement.Money(movementAmount*policy.OwnerPercent/100))</p>
-                    <p>باقي تمويل المشروع مفترض من أموال المالك الخاصة.</p>
+                    }<p>باقي تمويل المشروع مفترض من أموال المالك الخاصة.</p>
                 }
                 <label>البيان التفصيلي</label><input class="form-control" maxlength="200" @bind="movementMemo" />
                 <label>رقم السند / مرجع الإثبات (فريد للمزرعة)</label><input class="form-control" maxlength="80" @bind="movementRef" />
@@ -120,7 +120,11 @@ else
     private FarmSettlementPolicy? policy;
     private DateTime startDate=DateTime.Today,anchor=DateTime.Today,endDate=DateTime.Today,from,to;
     private int own=100,share=0;
-    private decimal initialLoss,opening,newLoss,closing,partnerOpening,partnerClosing,movementAmount,partnerFunded;
+    private decimal opening,newLoss,closing,partnerOpening,partnerClosing;
+    private string initialLossText="0",movementAmountText="",partnerFundedText="0";
+    private decimal initialLoss=>FarmSettlement.ReadAmountOrInvalid(initialLossText);
+    private decimal movementAmount=>FarmSettlement.ReadAmountOrInvalid(movementAmountText);
+    private decimal partnerFunded=>FarmSettlement.ReadAmountOrInvalid(partnerFundedText);
     private DateTime movementDate=DateTime.Today;
     private string movementKind="advance",movementMemo="",movementRef="",movementSource="",movementAccount="";
     private List<PartnerEntry> partnerRows=[],allPartner=[];
@@ -169,7 +173,7 @@ else
             var row=new FarmPartnerMovement{FarmId=farmId,Day=movementDate.Date,Kind=movementKind,Amount=movementAmount,
                 PartnerFunded=movementKind=="capital"?partnerFunded:0,Memo=movementMemo.Trim(),Reference=movementRef.Trim(),
                 FundingSource=movementSource.Trim(),FundingAccount=movementKind is "advance" or "obligation" or "payout" or "repayment"?movementAccount:"",UserId=Session.CurrentUser!.Id};
-            await db.InsertAsync(row);loaded=false;movementAmount=0;partnerFunded=0;movementMemo="";movementRef="";movementSource="";movementAccount="";
+            await db.InsertAsync(row);loaded=false;movementAmountText="";partnerFundedText="0";movementMemo="";movementRef="";movementSource="";movementAccount="";
             message="تم تسجيل السند في الحساب الجاري، دون تحميله على رأس البيع.";
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
