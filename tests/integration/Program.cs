@@ -5,8 +5,8 @@ using QatFarm.Mobile.Services;
 using SQLite;
 
 static void Assert(bool ok,string issue){if(!ok)throw new Exception(issue);}
-static async Task Reject(Func<Task> run){
-    try{await run();}catch(Exception e){Console.WriteLine($"Rejected: {e.Message}");return;}
+static async Task Reject<T>(Func<Task> run) where T:Exception{
+    try{await run();}catch(T e){Console.WriteLine($"Rejected: {e.Message}");return;}
     throw new Exception("Invalid transaction was accepted");
 }
 
@@ -40,18 +40,18 @@ var sale=new InvoiceEditorModel{FarmId=farm.Id,CustomerId=customer.Id,AmountPaid
     Expenses=[new(){ExpenseTypeId=1,Amount=20}],ZakatAfterExpenses=true,ZakatPercent=5};
 var before=await LocalArchive.PendingAsync(db);
 await db.ExecuteAsync("CREATE TRIGGER fail BEFORE INSERT ON SalesInvoiceItems WHEN NEW.QatTypeId=2 BEGIN SELECT RAISE(ABORT,'Test interrupted write');END");
-await Reject(()=>service.SaveInvoiceAsync(sale));
+await Reject<SQLiteException>(()=>service.SaveInvoiceAsync(sale));
 Assert(await db.Table<SalesInvoice>().CountAsync()==0 && before==await LocalArchive.PendingAsync(db),"partial invoice or archive event");
 await db.ExecuteAsync("DROP TRIGGER fail");
 var id=await service.SaveInvoiceAsync(sale);
-await Reject(()=>service.AddCustomerPaymentAsync(customer.Id,id,301,PaymentMethod.Cash,null));
+await Reject<InvalidOperationException>(()=>service.AddCustomerPaymentAsync(customer.Id,id,301,PaymentMethod.Cash,null));
 Assert(await db.Table<CustomerPayment>().CountAsync()==0,"stray receipt");
 await service.AddCustomerPaymentAsync(customer.Id,id,50,PaymentMethod.Transfer,"p1");
-await Reject(()=>service.CancelInvoiceAsync(id));
+await Reject<InvalidOperationException>(()=>service.CancelInvoiceAsync(id));
 var details=await service.GetInvoiceDetailsAsync(id);
 Assert(details.Invoice.ZakatAmount==24 && details.Invoice.AmountDue==250 && details.Items.Count==2,"invoice");
 await service.ConfirmZakatPaidAsync(id,"z1");
-await Reject(()=>service.ConfirmZakatPaidAsync(id,"z2"));
+await Reject<InvalidOperationException>(()=>service.ConfirmZakatPaidAsync(id,"z2"));
 await db.InsertAsync(new FarmPartnerMovement{FarmId=farm.Id,Amount=10,Day=day,Kind="advance",FundingAccount="cash",Reference="A"});
 await store.CheckAsync();
 var gl=GeneralJournal.Read(db.GetConnection(),day.AddYears(-1),day);
@@ -68,17 +68,21 @@ Assert(priorSale.Total==200 && newReceipt.Total==50,"previous period receipt dou
 Console.WriteLine("PASS earlier invoice, later collection and year cutoff");
 Console.WriteLine("PASS atomic invoices, archive, mixed receipts, collection, zakat, settlement and ledger");
 var snapshot=await store.CreateBackupSnapshotAsync();
-await Reject(()=>store.ReplaceDatabaseAsync(new MemoryStream([1,2,3])));
+await Reject<SQLiteException>(()=>store.ReplaceDatabaseAsync(new MemoryStream([1,2,3])));
 var bad=snapshot+".bad";
 File.Copy(snapshot,bad);
 using(var broken=new SQLiteConnection(bad))broken.Execute("UPDATE SalesInvoiceItems SET TotalPrice=0");
-await Reject(async()=>{using var file=File.OpenRead(bad);await store.ReplaceDatabaseAsync(file);});
+await Reject<InvalidDataException>(async()=>{using var file=File.OpenRead(bad);await store.ReplaceDatabaseAsync(file);});
 Assert((await service.GetInvoiceDetailsAsync(id)).Invoice.GrossAmount==500,"loss after invalid import");
 await service.SaveFarmAsync(new Farm{Name="مزرعة جديدة"});
 using(var file=File.OpenRead(snapshot))await store.ReplaceDatabaseAsync(file);
+Assert(!login.IsAuthenticated,"restore retained the previous login session");
+Assert((await login.LoginAsync("owner@test.local","password123")).Success,"restored login");
 Assert((await service.GetFarmsAsync()).Count==1 && store.Snapshots().Any(s=>s.Contains("restore-")),"restore/rollback");
 await store.CheckAsync();
 Console.WriteLine("PASS snapshot, corruption rejection, recovery and re-open");
+await SyncArchiveSafety.RunAsync(store,login);
+await DataSafety.RunAsync(store,login,snapshot);
 
 var oldDir=FileSystem.AppDataDirectory;
 FileSystem.AppDataDirectory=Directory.CreateDirectory(Path.Combine(oldDir,"peer")).FullName;
@@ -93,9 +97,17 @@ async Task Sync(bool badCode=false,bool reverse=false)
     var code=PhoneSync.NewCode();
     var send=PhoneSync.SendAsync(reverse?peer:store,reverse?peerSession:login,System.Net.IPAddress.Loopback,code,timeout.Token);
     var receive=PhoneSync.ReceiveAsync(reverse?store:peer,reverse?login:peerSession,System.Net.IPAddress.Loopback,badCode?PhoneSync.NewCode():code,timeout.Token);
-    await Task.WhenAll(send,receive);
+    try{await Task.WhenAll(send,receive);}
+    catch
+    {
+        // The receiver can close its socket after rejecting a conflict; inspect
+        // that rejection rather than accepting an unrelated transport failure.
+        var failure=(badCode?send.Exception:receive.Exception)?.GetBaseException();
+        if(failure is not null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        throw;
+    }
 }
-await Reject(()=>Sync(true));
+await Reject<System.Security.Cryptography.CryptographicException>(()=>Sync(true));
 Assert((await peerService.GetFarmsAsync()).Count==0,"wrong code wrote data");
 await Sync();
 await Sync();
@@ -105,7 +117,7 @@ await Sync(reverse:true);
 Assert((await service.GetCustomersAsync()).Count==2,"reverse sync");
 await peerService.SaveFarmAsync(new(){Name="قيد منفصل"});
 await service.SaveFarmAsync(new(){Name="مستقل"});
-await Reject(()=>Sync());
+await Reject<InvalidDataException>(()=>Sync());
 Assert((await peerService.GetFarmsAsync()).Any(f=>f.Name=="قيد منفصل"),"conflict lost local edit");
 Console.WriteLine("PASS encrypted TCP exchange, wrong code, duplicate sync, reverse and conflict");
 
@@ -135,9 +147,10 @@ var prior=upgrade.Snapshots().Single(x=>x.Contains("upgrade-"));
 using(var stream=File.OpenRead(prior))await upgrade.ReplaceDatabaseAsync(stream);
 await upgrade.CheckAsync();
 Assert(await (await upgrade.GetAsync()).Table<SalesInvoice>().CountAsync()==1,"restoring pre-upgrade backup");
-Console.WriteLine("PASS 1.2.1 schema to 3.1.0, user access, links and historical backup");
+Console.WriteLine("PASS 1.2.1 schema to current version, user access, links and historical backup");
 var document="فاتورة متعددة الأصناف "+new string('م',800);
 var wrapped=PdfLines.Wrap(document,line=>line.Length,40).ToArray();
 Assert(wrapped.All(l=>l.Length<=40) && string.Concat(wrapped).Replace(" ","")==document.Replace(" ",""),"PDF wrapping lost text");
 Console.WriteLine("PASS Arabic line wrapping");
+await AccountingSafety.RunAsync();
 class TriggerName{public string Name{get;set;}="";}

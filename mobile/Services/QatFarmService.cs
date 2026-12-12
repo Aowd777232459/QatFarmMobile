@@ -18,7 +18,21 @@ public sealed class QatFarmService
 
     private async Task<SQLiteAsyncConnection> DbAsync() => await _db.GetAsync();
 
-    private static bool ValidMoney(decimal amount) => amount>=0 && amount<=9999999999999m && decimal.Round(amount,2)==amount;
+    private static bool ValidMoney(decimal amount) => amount>=0 && amount<=Ledger.MaximumAmount && decimal.Round(amount,2)==amount;
+    private static bool ValidDate(DateTime day) => day.Date>DateTime.MinValue.Date && day.Date<=DateTime.Today;
+
+    // Recheck the account inside the same gated transaction as the write. An open page
+    // must not keep the permissions of a user that another administrator disabled,
+    // or of a different account restored into the same numeric user ID.
+    private Task WriteAsync(Action<SQLiteConnection> action) => _db.WriteAsync(db =>
+    {
+        var user = _session.CurrentUser ?? throw new InvalidOperationException("سجّل الدخول قبل حفظ البيانات.");
+        var current = db.Find<AppUser>(user.Id);
+        if (current is null || current.IsDeleted || !current.IsActive || current.Role!=user.Role ||
+            current.Email!=user.Email || current.PasswordHash!=user.PasswordHash || current.PasswordSalt!=user.PasswordSalt)
+            throw new InvalidOperationException("تغيّر الحساب أو صلاحياته. سجّل الدخول من جديد.");
+        action(db);
+    });
     private static void CheckPayment(decimal amount,PaymentMethod method)
     {
         if(amount<=0 || !ValidMoney(amount) || method is not (PaymentMethod.Cash or PaymentMethod.Transfer))
@@ -62,12 +76,13 @@ public sealed class QatFarmService
     public async Task SaveFarmAsync(Farm model)
     {
         if (string.IsNullOrWhiteSpace(model.Name)) throw new InvalidOperationException("اسم المزرعة مطلوب.");
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             if (model.Id == 0)
             {
                 model.Name = model.Name.Trim();
+                model.CreatedAt=DateTime.Now;
+                model.IsDeleted=false;
                 db.Insert(model);
                 db.Insert(Audit("إضافة", nameof(Farm), model.Id, null, model));
             }
@@ -75,6 +90,8 @@ public sealed class QatFarmService
             {
                 EnsureAdmin();
                 var old = db.Find<Farm>(model.Id) ?? throw new InvalidOperationException("المزرعة غير موجودة.");
+                if(old.IsDeleted) throw new InvalidOperationException("لا يمكن تعديل مزرعة محذوفة.");
+                model.IsDeleted=false;
                 model.CreatedAt = old.CreatedAt;
                 model.UpdatedAt = DateTime.Now;
                 db.Update(model);
@@ -86,8 +103,7 @@ public sealed class QatFarmService
     public async Task DeleteFarmAsync(long id)
     {
         EnsureAdmin();
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             var item = db.Find<Farm>(id);
             if (item is null) return;
@@ -102,17 +118,21 @@ public sealed class QatFarmService
 
     public async Task<List<CustomerBalanceRow>> GetCustomersAsync()
     {
-        var db = await DbAsync();
-        var customers = await db.Table<Customer>().Where(x => !x.IsDeleted).OrderBy(x => x.Name).ToListAsync();
-        var invoices = await db.Table<SalesInvoice>().Where(x => !x.IsDeleted && x.Status == InvoiceStatus.Posted).ToListAsync();
-        var payments = await db.Table<CustomerPayment>().Where(x => !x.IsDeleted).ToListAsync();
-        return customers.Select(c => new CustomerBalanceRow
+        List<CustomerBalanceRow>? result=null;
+        await _db.ReadSnapshotAsync(db =>
         {
-            Customer = c,
-            Invoiced = invoices.Where(i => i.CustomerId == c.Id).Sum(i => i.GrossAmount),
-            Paid = invoices.Where(i => i.CustomerId == c.Id).Sum(i => i.AmountPaid)
-                   + payments.Where(p => p.CustomerId == c.Id && p.SalesInvoiceId == null).Sum(p => p.Amount)
-        }).ToList();
+            var customers=db.Table<Customer>().Where(x=>!x.IsDeleted).OrderBy(x=>x.Name).ToList();
+            var invoices=db.Table<SalesInvoice>().Where(x=>!x.IsDeleted && x.Status==InvoiceStatus.Posted).ToList();
+            var payments=db.Table<CustomerPayment>().Where(x=>!x.IsDeleted).ToList();
+            result=customers.Select(c=>new CustomerBalanceRow
+            {
+                Customer=c,
+                Invoiced=invoices.Where(i=>i.CustomerId==c.Id).Sum(i=>i.GrossAmount),
+                Paid=invoices.Where(i=>i.CustomerId==c.Id).Sum(i=>i.AmountPaid)+
+                    payments.Where(p=>p.CustomerId==c.Id && p.SalesInvoiceId is null).Sum(p=>p.Amount)
+            }).ToList();
+        });
+        return result!;
     }
 
     public async Task<List<Customer>> GetCustomerLookupsAsync()
@@ -125,14 +145,16 @@ public sealed class QatFarmService
     {
         if (string.IsNullOrWhiteSpace(model.Name)) throw new InvalidOperationException("اسم العميل مطلوب.");
         if(!_session.CanRecordPayments && model.OpeningBalance!=0)throw new InvalidOperationException("الرصيد الافتتاحي متاح للمدير والمحاسب.");
-        if(!ValidMoney(Math.Abs(model.OpeningBalance)) || !ValidMoney(model.CreditLimit))
+        if(model.OpeningBalance < -Ledger.MaximumAmount || model.OpeningBalance > Ledger.MaximumAmount ||
+           decimal.Round(model.OpeningBalance,2)!=model.OpeningBalance || !ValidMoney(model.CreditLimit))
             throw new InvalidOperationException("راجع الرصيد وحد الائتمان، يسمح بمنزلتين عشريتين.");
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             if (model.Id == 0)
             {
                 model.Name = model.Name.Trim();
+                model.CreatedAt=DateTime.Now;
+                model.IsDeleted=false;
                 db.Insert(model);
                 db.Insert(Audit("إضافة", nameof(Customer), model.Id, null, model));
             }
@@ -140,6 +162,8 @@ public sealed class QatFarmService
             {
                 EnsureAdmin();
                 var old = db.Find<Customer>(model.Id) ?? throw new InvalidOperationException("العميل غير موجود.");
+                if(old.IsDeleted) throw new InvalidOperationException("لا يمكن تعديل عميل محذوف.");
+                model.IsDeleted=false;
                 model.CreatedAt = old.CreatedAt;
                 model.UpdatedAt = DateTime.Now;
                 db.Update(model);
@@ -151,8 +175,7 @@ public sealed class QatFarmService
     public async Task DeleteCustomerAsync(long id)
     {
         EnsureAdmin();
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             var item = db.Find<Customer>(id);
             if (item is null) return;
@@ -182,8 +205,7 @@ public sealed class QatFarmService
     {
         if (!_session.CanRecordPayments) throw new InvalidOperationException("تسجيل الدفعات متاح للمدير أو المحاسب.");
         if (amount <= 0) throw new InvalidOperationException("مبلغ الدفعة يجب أن يكون أكبر من صفر.");
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             CheckPayment(amount,method);
             if(db.Find<Customer>(customerId) is not {IsDeleted:false}) throw new InvalidOperationException("العميل غير موجود.");
@@ -225,12 +247,13 @@ public sealed class QatFarmService
     public async Task SaveCreditorAsync(Creditor model)
     {
         if (string.IsNullOrWhiteSpace(model.Name)) throw new InvalidOperationException("اسم الدائن مطلوب.");
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             if (model.Id == 0)
             {
                 model.Name = model.Name.Trim();
+                model.CreatedAt=DateTime.Now;
+                model.IsDeleted=false;
                 db.Insert(model);
                 db.Insert(Audit("إضافة", nameof(Creditor), model.Id, null, model));
             }
@@ -238,6 +261,8 @@ public sealed class QatFarmService
             {
                 EnsureAdmin();
                 var old = db.Find<Creditor>(model.Id) ?? throw new InvalidOperationException("الدائن غير موجود.");
+                if(old.IsDeleted) throw new InvalidOperationException("لا يمكن تعديل دائن محذوف.");
+                model.IsDeleted=false;
                 model.CreatedAt = old.CreatedAt;
                 model.UpdatedAt = DateTime.Now;
                 db.Update(model);
@@ -249,8 +274,7 @@ public sealed class QatFarmService
     public async Task DeleteCreditorAsync(long id)
     {
         EnsureAdmin();
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             var item = db.Find<Creditor>(id);
             if (item is null) return;
@@ -298,6 +322,9 @@ public sealed class QatFarmService
     {
         if (model.FarmId <= 0 || model.ExpenseTypeId <= 0 || model.Amount <= 0)
             throw new InvalidOperationException("اختر المزرعة والنوع وأدخل مبلغًا صحيحًا.");
+        if(!Enum.IsDefined(model.PaymentType) || !ValidDate(model.ExpenseDate) ||
+           model.DueDate?.Date<model.ExpenseDate.Date)
+            throw new InvalidOperationException("راجع طريقة السداد وتاريخ المصروف والاستحقاق. لا يُرحّل مصروف بتاريخ مستقبلي.");
 
         if (model.PaymentType == CultivationExpensePaymentType.Cash)
         {
@@ -317,10 +344,9 @@ public sealed class QatFarmService
         }
 
         if (string.IsNullOrWhiteSpace(model.ReceiptNumber))
-            model.ReceiptNumber = $"CE-{DateTime.Now:yyyyMMddHHmmss}";
+            model.ReceiptNumber = $"CE-{DateTime.Now:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..8]}";
 
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             if(!ValidMoney(model.Amount)||!ValidMoney(model.PaidAmount) || db.Find<Farm>(model.FarmId) is not {IsDeleted:false}
                || db.Find<CultivationExpenseType>(model.ExpenseTypeId) is not {IsDeleted:false}
@@ -328,6 +354,8 @@ public sealed class QatFarmService
                 throw new InvalidOperationException("راجع المزرعة ونوع المصروف والدائن ودقة المبلغ.");
             if (model.Id == 0)
             {
+                model.CreatedAt=DateTime.Now;
+                model.IsDeleted=false;
                 db.Insert(model);
                 db.Insert(Audit("إضافة خسارة تربية", nameof(CultivationExpense), model.Id, null, model));
             }
@@ -338,6 +366,7 @@ public sealed class QatFarmService
                     ?? throw new InvalidOperationException("الخسارة غير موجودة.");
                 if(old.IsDeleted || old.FarmId!=model.FarmId || db.ExecuteScalar<int>("SELECT COUNT(*) FROM CultivationDebtPayments WHERE CultivationExpenseId=? AND IsDeleted=0",model.Id)>0)
                     throw new InvalidOperationException("تعذر تغيير المزرعة أو تعديل مصروف محذوف أو مرتبط بسداد.");
+                model.IsDeleted=false;
                 model.CreatedAt = old.CreatedAt;
                 model.UpdatedAt = DateTime.Now;
                 db.Update(model);
@@ -349,8 +378,7 @@ public sealed class QatFarmService
     public async Task DeleteCultivationExpenseAsync(long id)
     {
         EnsureAdmin();
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             var item = db.Find<CultivationExpense>(id);
             if (item is null) return;
@@ -367,8 +395,7 @@ public sealed class QatFarmService
         if (!_session.CanRecordPayments) throw new InvalidOperationException("تسجيل الدفعات متاح للمدير أو المحاسب.");
         if (amount <= 0) throw new InvalidOperationException("أدخل مبلغًا صحيحًا.");
 
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             var expense = db.Find<CultivationExpense>(expenseId)
                 ?? throw new InvalidOperationException("الخسارة غير موجودة.");
@@ -423,11 +450,10 @@ public sealed class QatFarmService
 
     public async Task<InvoiceEditorModel> GetInvoiceEditorAsync(long id)
     {
-        var db = await DbAsync();
-        var invoice = await db.FindAsync<SalesInvoice>(id)
-            ?? throw new InvalidOperationException("الفاتورة غير موجودة.");
-        var items = await db.Table<SalesInvoiceItem>().Where(x => x.InvoiceId == id && !x.IsDeleted).ToListAsync();
-        var expenses = await db.Table<InvoiceExpense>().Where(x => x.InvoiceId == id && !x.IsDeleted).ToListAsync();
+        var details=await GetInvoiceDetailsAsync(id);
+        var invoice=details.Invoice;
+        var items=details.Items;
+        var expenses=details.Expenses;
 
         return new InvoiceEditorModel
         {
@@ -451,20 +477,19 @@ public sealed class QatFarmService
     {
         if (model.ZakatPercent < 0m || model.ZakatPercent > 100m) throw new InvalidOperationException("نسبة الزكاة يجب أن تكون بين صفر ومائة.");
         if (model.FarmId <= 0) throw new InvalidOperationException("اختر المزرعة.");
-        if (model.Items.Count == 0 || model.Items.Any(x => x.QatTypeId <= 0 || x.Quantity <= 0 || x.UnitPrice <= 0))
+        if (model.Items.Count == 0 || model.Items.Any(x => x.QatTypeId <= 0 || x.Quantity <= 0 || x.UnitPrice <= 0 || !ValidMoney(x.UnitPrice)))
             throw new InvalidOperationException("أدخل صنفًا واحدًا صحيحًا على الأقل.");
-        if (model.Expenses.Any(x => x.ExpenseTypeId <= 0 || x.Amount <= 0 || decimal.Round(x.Amount, 2) != x.Amount))
+        if (model.Expenses.Any(x => x.ExpenseTypeId <= 0 || x.Amount <= 0 || !ValidMoney(x.Amount)))
             throw new InvalidOperationException("حدد نوع كل مصروف وأدخل مبلغًا موجبًا بمنزلتين عشريتين أو احذف السطر غير المستخدم.");
         if (model.AmountPaid < 0 || model.AmountPaid > model.GrossAmount)
             throw new InvalidOperationException("المبلغ المدفوع غير صحيح.");
 
         long savedId=0;
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             if(!ValidMoney(model.GrossAmount)||!ValidMoney(model.AmountPaid)||!ValidMoney(model.TotalExpenses) ||
                model.Items.Any(x=>!ValidMoney(x.UnitPrice) || db.Find<QatType>(x.QatTypeId) is not {IsDeleted:false}) ||
-               model.PaymentDueDate?.Date < model.InvoiceDate.Date || !Enum.IsDefined(model.PaymentMethod) ||
+               !ValidDate(model.InvoiceDate) || model.PaymentDueDate?.Date < model.InvoiceDate.Date || !Enum.IsDefined(model.PaymentMethod) ||
                (model.CustomerId is long customer && db.Find<Customer>(customer) is not {IsDeleted:false}))
                 throw new InvalidOperationException("راجع أصناف الفاتورة والعميل والتواريخ وقيم المبالغ.");
             if(model.AmountDue>0 && model.CustomerId is null)
@@ -476,12 +501,12 @@ public sealed class QatFarmService
             var farm = db.Find<Farm>(model.FarmId);
             if (farm is null || farm.IsDeleted || (model.Id == 0 && !farm.IsActive))
                 throw new InvalidOperationException("اختر مزرعة موجودة ونشطة لإنشاء الفاتورة.");
-            var allowedExpenseIds = (db.Table<DailyExpenseType>().ToList()).Select(x=>x.Id).ToHashSet();
+            var allowedExpenseIds = db.Table<DailyExpenseType>().Where(x=>!x.IsDeleted).ToList().Select(x=>x.Id).ToHashSet();
             if (model.Expenses.Any(x=>!allowedExpenseIds.Contains(x.ExpenseTypeId)))
                 throw new InvalidOperationException("نوع المصروف غير موجود.");
             SalesInvoice invoice;
             if (model.Id == 0)
-                invoice = new SalesInvoice { InvoiceNumber = $"INV-{DateTime.Now:yyyyMMdd-HHmmssfff}" };
+                invoice = new SalesInvoice { InvoiceNumber = $"INV-{DateTime.Now:yyyyMMdd-HHmmssfff}-{Guid.NewGuid().ToString("N")[..8]}" };
             else
             {
                 EnsureAdmin();
@@ -575,8 +600,7 @@ public sealed class QatFarmService
     public async Task CancelInvoiceAsync(long id)
     {
         EnsureAdmin();
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             var invoice = db.Find<SalesInvoice>(id);
             if (invoice is null) return;
@@ -593,8 +617,7 @@ public sealed class QatFarmService
     public async Task ConfirmZakatPaidAsync(long id, string? reference)
     {
         if (!_session.CanRecordPayments) throw new InvalidOperationException("تأكيد الزكاة متاح للمدير أو المحاسب.");
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             var invoice = db.Find<SalesInvoice>(id)
                 ?? throw new InvalidOperationException("الفاتورة غير موجودة.");
@@ -632,41 +655,41 @@ public sealed class QatFarmService
 
     public async Task<DashboardSummary> GetDashboardAsync()
     {
-        var db = await DbAsync();
         var today = DateTime.Today;
         var from = new DateTime(today.Year, 1, 1);
         var to = from.AddYears(1);
-        // Load the small local tables first, then filter in memory. This avoids
-        // provider-specific expression translation failures on some Android devices.
-        var invoiceRows = await db.Table<SalesInvoice>().ToListAsync();
-        var cultivationRows = await db.Table<CultivationExpense>().ToListAsync();
-
-        var invoices = invoiceRows.Where(x => !x.IsDeleted &&
-            x.Status == InvoiceStatus.Posted &&
-            x.InvoiceDate >= from && x.InvoiceDate < to).ToList();
-        var cultivation = cultivationRows.Where(x => !x.IsDeleted &&
-            x.ExpenseDate >= from && x.ExpenseDate < to).ToList();
-
-        return new DashboardSummary
+        DashboardSummary? result=null;
+        await _db.ReadSnapshotAsync(db =>
         {
-            SalesToday = invoices.Where(x => x.InvoiceDate.Date == today).Sum(x => x.GrossAmount),
-            SalesYear = invoices.Sum(x => x.GrossAmount),
-            NetYear = invoices.Sum(x => x.NetAmount) - cultivation.Sum(x => x.Amount),
-            CustomerDebts = (await GetCustomersAsync()).Sum(x=>Math.Max(0,x.Balance)) +
-                invoiceRows.Where(i=>!i.IsDeleted && i.Status==InvoiceStatus.Posted && i.CustomerId==null).Sum(i=>i.AmountDue),
-            CultivationDebts = cultivationRows.Where(x=>!x.IsDeleted).Sum(x => Math.Max(0, x.Amount - x.PaidAmount)),
-            PendingZakat = invoiceRows.Where(x => !x.IsDeleted && x.Status==InvoiceStatus.Posted && x.ZakatStatus == ZakatPaymentStatus.Pending).Sum(x => x.ZakatAmount),
-            InvoiceCountYear = invoices.Count,
-            OverdueDebtCount = cultivationRows.Count(x => !x.IsDeleted && x.Amount > x.PaidAmount &&
-                x.DueDate.HasValue && x.DueDate.Value.Date < today)
-        };
+            var invoiceRows=db.Table<SalesInvoice>().Where(i=>!i.IsDeleted && i.Status==InvoiceStatus.Posted).ToList();
+            var cultivationRows=db.Table<CultivationExpense>().Where(c=>!c.IsDeleted).ToList();
+            var customers=db.Table<Customer>().Where(c=>!c.IsDeleted).ToList();
+            var unallocatedReceipts=db.Table<CustomerPayment>().Where(p=>!p.IsDeleted && p.SalesInvoiceId==null).ToList();
+            var invoices=invoiceRows.Where(i=>i.InvoiceDate>=from && i.InvoiceDate<to).ToList();
+            var cultivation=cultivationRows.Where(c=>c.ExpenseDate>=from && c.ExpenseDate<to).ToList();
+            var customerDebts=customers.Sum(c=>Math.Max(0m,c.OpeningBalance+
+                invoiceRows.Where(i=>i.CustomerId==c.Id).Sum(i=>i.AmountDue)-
+                unallocatedReceipts.Where(p=>p.CustomerId==c.Id).Sum(p=>p.Amount)));
+            result=new DashboardSummary
+            {
+                SalesToday=invoices.Where(i=>i.InvoiceDate.Date==today).Sum(i=>i.GrossAmount),
+                SalesYear=invoices.Sum(i=>i.GrossAmount),
+                NetYear=invoices.Sum(i=>i.NetAmount)-cultivation.Sum(c=>c.Amount),
+                CustomerDebts=customerDebts+invoiceRows.Where(i=>i.CustomerId is null).Sum(i=>i.AmountDue),
+                CultivationDebts=cultivationRows.Sum(c=>Math.Max(0m,c.Amount-c.PaidAmount)),
+                PendingZakat=invoiceRows.Where(i=>i.ZakatStatus==ZakatPaymentStatus.Pending).Sum(i=>i.ZakatAmount),
+                InvoiceCountYear=invoices.Count,
+                OverdueDebtCount=cultivationRows.Count(c=>c.Amount>c.PaidAmount && c.DueDate.HasValue && c.DueDate.Value.Date<today)
+            };
+        });
+        return result!;
     }
 
     public async Task<AnalyticalCollectionReport> CollectionsAsync(long farmId,DateTime from,DateTime to)
     {
-        var db=await DbAsync();
+        if(from.Date>to.Date) throw new ArgumentException("نهاية فترة التحصيل تسبق بدايتها.");
         AnalyticalCollectionReport? report=null;
-        await db.RunInTransactionAsync(c=>{
+        await _db.ReadSnapshotAsync(c=>{
             var invoices=c.Table<SalesInvoice>().Where(x=>x.FarmId==farmId).ToList();
             var receipts=c.Query<CustomerPayment>("SELECT p.* FROM CustomerPayments p JOIN SalesInvoices i ON p.SalesInvoiceId=i.Id WHERE i.FarmId=?",farmId);
             report=AnalyticalCollections.Build(invoices,receipts,farmId,from,to);
@@ -676,47 +699,256 @@ public sealed class QatFarmService
 
     public async Task<AnnualFinanceSummary> GetAnnualFinanceSummaryAsync(long farmId, int year)
     {
-        var db = await DbAsync();
-        var farm = await db.FindAsync<Farm>(farmId) ?? throw new InvalidOperationException("المزرعة غير موجودة.");
+        AnnualFinanceSummary? result=null;
+        await _db.ReadSnapshotAsync(db=>result=BuildAnnualFinanceSummary(db,farmId,year));
+        return result!;
+    }
+
+    private static AnnualFinanceSummary BuildAnnualFinanceSummary(SQLiteConnection db,long farmId,int year)
+    {
+        if(year<1 || year>=9999) throw new ArgumentOutOfRangeException(nameof(year),"السنة خارج النطاق المدعوم.");
         var from = new DateTime(year, 1, 1);
         var to = from.AddYears(1);
-        var invoices = await db.Table<SalesInvoice>()
-            .Where(x => !x.IsDeleted && x.Status == InvoiceStatus.Posted && x.FarmId == farmId &&
-                        x.InvoiceDate >= from && x.InvoiceDate < to).ToListAsync();
-        var cultivation = await db.Table<CultivationExpense>()
-            .Where(x => !x.IsDeleted && x.FarmId == farmId &&
-                        x.ExpenseDate >= from && x.ExpenseDate < to).ToListAsync();
-
-        var gross = invoices.Sum(x => x.GrossAmount);
-        var collected = invoices.Sum(x => x.AmountPaid);
-        var dated = await CollectionsAsync(farmId,from,to.AddDays(-1));
-        var invoiceExpenses = invoices.Sum(x => x.TotalExpenses);
-        var zakat = invoices.Sum(x => x.ZakatAmount);
-        var cultivationTotal = cultivation.Sum(x => x.Amount);
-        var cultivationDebt = cultivation.Sum(x => Math.Max(0, x.Amount - x.PaidAmount));
-        var accounting = gross - invoiceExpenses - zakat - cultivationTotal;
-        var cashAvailable = collected - invoices.Sum(x => x.ZakatStatus == ZakatPaymentStatus.Paid ? x.ZakatAmount : 0)
-            - cultivation.Sum(x => x.PaidAmount) - invoiceExpenses;
-        var policy=await db.FindAsync<FarmSettlementPolicy>(farmId);
-        var distributable=0m;
-        if(policy!=null)
-        {
-            var history=await db.Table<SalesInvoice>().Where(i=>i.FarmId==farmId && i.InvoiceDate<to).ToListAsync();
-            var costs=await db.Table<CultivationExpense>().Where(c=>c.FarmId==farmId && c.ExpenseDate<to).ToListAsync();
-            distributable=FarmSettlement.Calculate(history,costs,policy)
+            var farm=db.Find<Farm>(farmId) ?? throw new InvalidOperationException("المزرعة غير موجودة.");
+            var history=db.Table<SalesInvoice>().Where(i=>i.FarmId==farmId && !i.IsDeleted && i.Status==InvoiceStatus.Posted && i.InvoiceDate<to).ToList();
+            var costs=db.Table<CultivationExpense>().Where(c=>c.FarmId==farmId && !c.IsDeleted && c.ExpenseDate<to).ToList();
+            var invoices=history.Where(i=>i.InvoiceDate>=from).ToList();
+            var cultivation=costs.Where(c=>c.ExpenseDate>=from).ToList();
+            var receipts=db.Query<CustomerPayment>("SELECT p.* FROM CustomerPayments p JOIN SalesInvoices i ON p.SalesInvoiceId=i.Id WHERE i.FarmId=? AND p.IsDeleted=0",farmId);
+            var debtPayments=db.Query<CultivationDebtPayment>("SELECT p.* FROM CultivationDebtPayments p JOIN CultivationExpenses c ON p.CultivationExpenseId=c.Id WHERE c.FarmId=? AND p.IsDeleted=0",farmId);
+            var dated=AnalyticalCollections.Build(history,receipts,farmId,from,to.AddDays(-1));
+            var gross=invoices.Sum(x=>x.GrossAmount);
+            // Retain the separately labelled lifetime collection metric. Only receipts
+            // through the reporting cutoff may support the historic liquidity estimate.
+            var collected=invoices.Sum(x=>x.AmountPaid);
+            var collectedAtCutoff=invoices.Sum(i=>i.AmountPaid-receipts.Where(p=>p.SalesInvoiceId==i.Id && p.PaymentDate>=to).Sum(p=>p.Amount));
+            var invoiceExpenses=invoices.Sum(x=>x.TotalExpenses);
+            var zakat=invoices.Sum(x=>x.ZakatAmount);
+            var cultivationTotal=cultivation.Sum(x=>x.Amount);
+            var cultivationPaidAtCutoff=cultivation.Sum(c=>c.PaidAmount-debtPayments.Where(p=>p.CultivationExpenseId==c.Id && p.PaymentDate>=to).Sum(p=>p.Amount));
+            var cultivationDebtAtCutoff=cultivationTotal-cultivationPaidAtCutoff;
+            var paidZakatAtCutoff=invoices.Where(i=>i.ZakatStatus==ZakatPaymentStatus.Paid &&
+                (i.ZakatPaidAt??i.InvoiceDate)<to).Sum(i=>i.ZakatAmount);
+            var reservedZakat=zakat-paidZakatAtCutoff;
+            var movements=db.Table<FarmPartnerMovement>().Where(m=>m.FarmId==farmId && m.Day>=from && m.Day<to).ToList();
+            var partnerCashOut=movements.Where(m=>m.FundingAccount is "cash" or "bank").Sum(m=>
+                m.Kind is "advance" or "obligation" or "payout" ? FarmSettlement.Money(m.Amount) :
+                m.Kind=="repayment" ? -FarmSettlement.Money(m.Amount) : 0m);
+            var cashAvailable=collectedAtCutoff-paidZakatAtCutoff-cultivationPaidAtCutoff-invoiceExpenses-partnerCashOut;
+            var policy=db.Find<FarmSettlementPolicy>(farmId);
+            var distributable=policy is null?0m:FarmSettlement.Calculate(history,costs,policy)
                 .Where(x=>x.Invoice.InvoiceDate>=from).Sum(x=>x.Distributable);
-        }
-        var reservedZakat = invoices.Where(x=>x.ZakatStatus==ZakatPaymentStatus.Pending).Sum(x=>x.ZakatAmount);
-        var safe = Math.Max(0, Math.Min(distributable, cashAvailable - cultivationDebt - reservedZakat));
+            // Recovered opening losses can still leave cash in the bank after all
+            // earned profit was distributed. That cash must not recreate profit.
+            distributable=Math.Max(0m,distributable-movements.Where(m=>m.Kind=="payout").Sum(m=>FarmSettlement.Money(m.Amount)));
+            var journal=GeneralJournal.Read(db,DateTime.MinValue,to.AddDays(-1));
+            var cashAndBank=journal.Balances.Where(b=>b.Code is "101" or "102").Sum(b=>(decimal)b.EndDr-b.EndCr)/100m;
+            var liabilities=journal.Balances.Where(b=>b.Code is "201" or "202").Sum(b=>(decimal)b.EndCr)/100m;
+            // The cash/bank ceiling is shared across farms. This is an estimate from
+            // recorded transactions, not a promise that each farm owns the same cash.
+            var safe=dated.UnreconciledInvoices.Count>0?0m:Math.Max(0m,Math.Min(distributable,
+                Math.Min(cashAvailable-cultivationDebtAtCutoff-reservedZakat,cashAndBank-liabilities)));
+            return new AnnualFinanceSummary
+            {
+                FarmName=farm.Name,Year=year,GrossSales=gross,CollectedSales=collected,
+                CollectedDuringYear=dated.Total,CollectionIssues=dated.UnreconciledInvoices,
+                InvoiceExpenses=invoiceExpenses,Zakat=zakat,CultivationExpenses=cultivationTotal,
+                CultivationDebtOutstanding=cultivation.Sum(c=>Math.Max(0,c.Amount-c.PaidAmount)),
+                AccountingProfit=gross-invoiceExpenses-zakat-cultivationTotal,SafeDistributableProfit=FarmSettlement.Money(safe)
+            };
+    }
 
-        return new AnnualFinanceSummary
+    public async Task<AnnualReportData> GetAnnualReportDataAsync(long farmId,int year)
+    {
+        AnnualReportData? result=null;
+        await _db.ReadSnapshotAsync(db =>
         {
-            FarmName = farm.Name, Year = year, GrossSales = gross, CollectedSales = collected,
-            CollectedDuringYear = dated.Total, CollectionIssues = dated.UnreconciledInvoices,
-            InvoiceExpenses = invoiceExpenses, Zakat = zakat, CultivationExpenses = cultivationTotal,
-            CultivationDebtOutstanding = cultivationDebt, AccountingProfit = accounting,
-            SafeDistributableProfit = safe
-        };
+            var summary=BuildAnnualFinanceSummary(db,farmId,year);
+            var from=new DateTime(year,1,1);
+            var to=from.AddYears(1);
+            var farm=db.Find<Farm>(farmId) ?? throw new InvalidOperationException("المزرعة غير موجودة.");
+            var invoices=db.Query<SalesInvoice>("SELECT * FROM SalesInvoices WHERE FarmId=? AND IsDeleted=0 AND InvoiceDate>=? AND InvoiceDate<? ORDER BY InvoiceDate,Id",farmId,from,to);
+            var items=db.Query<SalesInvoiceItem>("SELECT p.* FROM SalesInvoiceItems p JOIN SalesInvoices i ON i.Id=p.InvoiceId WHERE i.FarmId=? AND i.IsDeleted=0 AND p.IsDeleted=0 AND i.InvoiceDate>=? AND i.InvoiceDate<? ORDER BY p.Id",farmId,from,to).ToLookup(i=>i.InvoiceId);
+            var expenses=db.Query<InvoiceExpense>("SELECT p.* FROM InvoiceExpenses p JOIN SalesInvoices i ON i.Id=p.InvoiceId WHERE i.FarmId=? AND i.IsDeleted=0 AND p.IsDeleted=0 AND i.InvoiceDate>=? AND i.InvoiceDate<? ORDER BY p.Id",farmId,from,to).ToLookup(e=>e.InvoiceId);
+            var receipts=db.Query<CustomerPayment>("SELECT p.* FROM CustomerPayments p JOIN SalesInvoices i ON i.Id=p.SalesInvoiceId WHERE i.FarmId=? AND i.IsDeleted=0 AND p.IsDeleted=0 AND i.InvoiceDate>=? AND i.InvoiceDate<? ORDER BY p.PaymentDate,p.Id",farmId,from,to).ToLookup(p=>p.SalesInvoiceId);
+            var customers=db.Table<Customer>().ToList().ToDictionary(c=>c.Id);
+            var qatTypes=db.Table<QatType>().ToList().ToDictionary(q=>q.Id,q=>q.Name);
+            var expenseTypes=db.Table<DailyExpenseType>().ToList().ToDictionary(e=>e.Id,e=>e.Name);
+            var documents=invoices.Select(i=>new InvoiceReportData(i,farm,
+                i.CustomerId is long customer?customers.GetValueOrDefault(customer):null,
+                items[i.Id].ToList(),expenses[i.Id].ToList(),qatTypes,expenseTypes,receipts[i.Id].ToList())).ToList();
+            var cultivation=db.Query<CultivationExpense>("SELECT * FROM CultivationExpenses WHERE FarmId=? AND IsDeleted=0 AND ExpenseDate>=? AND ExpenseDate<? ORDER BY ExpenseDate,Id",farmId,from,to);
+            var cultivationTypes=db.Table<CultivationExpenseType>().ToList().ToDictionary(c=>c.Id,c=>c.Name);
+            var creditors=db.Table<Creditor>().ToList().ToDictionary(c=>c.Id,c=>c.Name);
+            var rows=cultivation.Select(c=>new CultivationExpenseRow
+            {
+                Expense=c,FarmName=farm.Name,ExpenseTypeName=cultivationTypes.GetValueOrDefault(c.ExpenseTypeId,"غير معروف"),
+                CreditorName=c.CreditorId is long creditor?creditors.GetValueOrDefault(creditor,"غير معروف"):""
+            }).ToList();
+            var payments=db.Query<CultivationDebtPayment>("SELECT p.* FROM CultivationDebtPayments p JOIN CultivationExpenses c ON c.Id=p.CultivationExpenseId WHERE c.FarmId=? AND c.IsDeleted=0 AND p.IsDeleted=0 AND c.ExpenseDate>=? AND c.ExpenseDate<? ORDER BY p.PaymentDate,p.Id",farmId,from,to);
+            result=new AnnualReportData(summary,documents,rows,payments);
+        });
+        return result!;
+    }
+
+    public async Task<AnalyticalReportData> GetAnalyticalReportDataAsync(long farmId,DateTime from,DateTime to,long? singleInvoiceId=null)
+    {
+        AnalyticalReportData? result=null;
+        await _db.ReadSnapshotAsync(db =>
+        {
+            var farm=db.Find<Farm>(farmId) ?? throw new InvalidOperationException("المزرعة غير موجودة.");
+            var policy=db.Find<FarmSettlementPolicy>(farmId) ?? throw new InvalidOperationException("اعتمد اتفاق الشراكة قبل عرض التصفية.");
+            from=from.Date;to=to.Date;
+            var farmInvoices=db.Table<SalesInvoice>().Where(i=>i.FarmId==farmId).ToList();
+            if(singleInvoiceId is long invoiceId)
+            {
+                var selected=farmInvoices.SingleOrDefault(i=>i.Id==invoiceId && !i.IsDeleted && i.Status==InvoiceStatus.Posted)
+                    ?? throw new InvalidOperationException("الفاتورة غير متاحة للتصفية. حدّث التقرير.");
+                from=to=selected.InvoiceDate.Date;
+            }
+            if(to<from || to<policy.StartDate.Date) throw new InvalidOperationException("راجع فترة التصفية وتاريخ بداية الاتفاق.");
+            if(from<policy.StartDate.Date)from=policy.StartDate.Date;
+            var invoices=farmInvoices.Where(i=>!i.IsDeleted && i.Status==InvoiceStatus.Posted &&
+                i.InvoiceDate.Date>=policy.StartDate.Date && i.InvoiceDate.Date<=to).ToList();
+            var costs=db.Table<CultivationExpense>().Where(c=>c.FarmId==farmId && !c.IsDeleted).ToList()
+                .Where(c=>c.ExpenseDate.Date>=policy.StartDate.Date && c.ExpenseDate.Date<=to).ToList();
+            var all=FarmSettlement.Calculate(invoices,costs,policy);
+            var rows=all.Where(l=>l.Invoice.InvoiceDate.Date>=from).ToList();
+            var prior=all.Where(l=>l.Invoice.InvoiceDate.Date<from).ToList();
+            var opening=FarmSettlement.Money(policy.OpeningLoss+
+                costs.Where(c=>c.ExpenseDate.Date<from).Sum(c=>FarmSettlement.Money(Math.Max(0,c.Amount)))+
+                prior.Sum(l=>l.AddedLoss)-prior.Sum(l=>l.Recovery));
+            var newLoss=FarmSettlement.Money(costs.Where(c=>c.ExpenseDate.Date>=from).Sum(c=>FarmSettlement.Money(Math.Max(0,c.Amount)))+rows.Sum(l=>l.AddedLoss));
+            var closing=FarmSettlement.Money(opening+newLoss-rows.Sum(l=>l.Recovery));
+            var movements=db.Table<FarmPartnerMovement>().Where(m=>m.FarmId==farmId).ToList().Where(m=>m.Day.Date<=to);
+            var allPartner=PartnerSettlement.Calculate(all,movements,policy);
+            var partnerRows=allPartner.Where(e=>e.Day>=from).ToList();
+            var partnerOpening=allPartner.LastOrDefault(e=>e.Day<from)?.Balance??0;
+            var partnerClosing=allPartner.LastOrDefault()?.Balance??0;
+            if(singleInvoiceId is long selectedId)
+            {
+                var row=all.SingleOrDefault(l=>l.Invoice.Id==selectedId)
+                    ?? throw new InvalidOperationException("الفاتورة تسبق اتفاق التصفية أو تغيرت حالتها.");
+                rows=[row];opening=row.Opening;newLoss=row.AddedLoss;closing=row.Closing;
+                var index=allPartner.FindIndex(e=>e.InvoiceId==selectedId);
+                if(index<0) throw new InvalidOperationException("تعذرت مطابقة الفاتورة مع جاري الشريك.");
+                var previous=index-1;
+                while(previous>=0 && allPartner[previous].InvoiceId==0)previous--;
+                partnerRows=allPartner.Skip(previous+1).Take(index-previous).ToList();
+                partnerOpening=previous>=0?allPartner[previous].Balance:0;
+                partnerClosing=allPartner[index].Balance;
+            }
+            var payments=db.Query<CustomerPayment>("SELECT p.* FROM CustomerPayments p JOIN SalesInvoices i ON i.Id=p.SalesInvoiceId WHERE i.FarmId=? AND p.IsDeleted=0",farmId);
+            var collections=AnalyticalCollections.Build(farmInvoices,payments,farmId,from,to);
+            var documents=rows.ToDictionary(row=>row.Invoice.Id,row=>ReadInvoiceReportData(db,row.Invoice.Id));
+            result=new AnalyticalReportData(farm.Name,from,to,policy,rows,opening,newLoss,closing,collections,
+                allPartner,partnerRows,partnerOpening,partnerClosing,documents,singleInvoiceId.HasValue);
+        });
+        return result!;
+    }
+
+    public async Task SaveSettlementPolicyAsync(FarmSettlementPolicy policy)
+    {
+        if(!_session.CanRecordPayments) throw new InvalidOperationException("اعتماد اتفاق الشراكة متاح للمدير أو المحاسب.");
+        if(policy.FarmId<=0 || !ValidDate(policy.StartDate) || !ValidMoney(policy.OpeningLoss) ||
+           policy.OwnerPercent<0 || policy.OwnerPercent>100 || policy.ShareOfPartnerPercent<0 || policy.ShareOfPartnerPercent>100)
+            throw new InvalidOperationException("راجع تاريخ بداية التصفية ونسب الشراكة والخسارة الافتتاحية.");
+        await WriteAsync(db =>
+        {
+            if(db.Find<Farm>(policy.FarmId) is not {IsDeleted:false})
+                throw new InvalidOperationException("المزرعة غير موجودة.");
+            if(db.Find<FarmSettlementPolicy>(policy.FarmId) is not null)
+                throw new InvalidOperationException("اتفاق الشراكة معتمد مسبقًا ولا يمكن استبداله بعد احتساب الحقوق.");
+            policy.StartDate=policy.StartDate.Date;
+            db.Insert(policy);
+            GeneralJournal.Read(db,DateTime.MinValue,DateTime.MaxValue);
+            db.Insert(Audit("اعتماد اتفاق الشراكة",nameof(FarmSettlementPolicy),policy.FarmId,null,policy));
+        });
+    }
+
+    public async Task<long> SavePartnerMovementAsync(FarmPartnerMovement movement)
+    {
+        if(!_session.CanRecordPayments) throw new InvalidOperationException("تسجيل سند الشريك متاح للمدير أو المحاسب.");
+        if(movement.Id!=0 || movement.FarmId<=0 || !ValidDate(movement.Day) || movement.Amount<=0 || !ValidMoney(movement.Amount) ||
+           string.IsNullOrWhiteSpace(movement.Memo) || movement.Memo.Trim().Length>500 ||
+           string.IsNullOrWhiteSpace(movement.Reference) || movement.Reference.Trim().Length>100 ||
+           string.IsNullOrWhiteSpace(movement.FundingSource) || movement.FundingSource.Trim().Length>200)
+            throw new InvalidOperationException("راجع التاريخ والمبلغ والبيان ورقم السند ومصدر التمويل. السند المرحّل لا يُستبدل.");
+        if(movement.Kind is not ("capital" or "advance" or "obligation" or "payout" or "repayment" or "opening-credit" or "opening-debt"))
+            throw new InvalidOperationException("نوع سند الشريك غير صالح.");
+        var fundedMovement=movement.Kind is "advance" or "obligation" or "payout" or "repayment";
+        if(fundedMovement && movement.FundingAccount is not ("cash" or "bank" or "personal"))
+            throw new InvalidOperationException("حدد الصندوق أو البنك أو التمويل الشخصي للسند.");
+        if(movement.Kind=="capital" ? !ValidMoney(movement.PartnerFunded) || movement.PartnerFunded>movement.Amount : movement.PartnerFunded!=0)
+            throw new InvalidOperationException("مساهمة الشريك في تمويل التحسين غير صحيحة.");
+        long savedId=0;
+        await WriteAsync(db =>
+        {
+            var policy=db.Find<FarmSettlementPolicy>(movement.FarmId)
+                ?? throw new InvalidOperationException("اعتمد اتفاق الشراكة قبل تسجيل السند.");
+            if(db.Find<Farm>(movement.FarmId) is not {IsDeleted:false} || movement.Day.Date<policy.StartDate.Date)
+                throw new InvalidOperationException("راجع المزرعة وتاريخ بداية التصفية.");
+            var existing=db.Table<FarmPartnerMovement>().Where(x=>x.FarmId==movement.FarmId).ToList();
+            if(existing.Any(x=>string.Equals(x.Reference?.Trim(),movement.Reference.Trim(),StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("رقم سند الشريك مستخدم من قبل.");
+            if(movement.Kind.StartsWith("opening",StringComparison.Ordinal) &&
+                (movement.Day.Date!=policy.StartDate.Date || existing.Any(x=>x.Kind.StartsWith("opening",StringComparison.Ordinal))))
+                throw new InvalidOperationException("الرصيد الافتتاحي يسجّل مرة واحدة في تاريخ بداية التصفية.");
+            var saved=new FarmPartnerMovement
+            {
+                FarmId=movement.FarmId,Day=movement.Day.Date,Kind=movement.Kind,Amount=movement.Amount,
+                PartnerFunded=movement.PartnerFunded,Memo=movement.Memo.Trim(),Reference=movement.Reference.Trim(),
+                FundingSource=movement.FundingSource.Trim(),FundingAccount=fundedMovement?movement.FundingAccount:"",
+                UserId=_session.CurrentUser!.Id
+            };
+            if(saved.Kind=="payout")
+            {
+                var invoices=db.Table<SalesInvoice>().Where(i=>i.FarmId==saved.FarmId).ToList();
+                var costs=db.Table<CultivationExpense>().Where(c=>c.FarmId==saved.FarmId).ToList();
+                var lines=FarmSettlement.Calculate(invoices,costs,policy);
+                var statement=PartnerSettlement.Calculate(lines,existing.Append(saved),policy);
+                // Recognition is by calendar day. Include same-day sales after loss
+                // recovery, and recheck later payout days so a backdated withdrawal
+                // cannot consume the same earned right a second time. Explicit
+                // advances may still create debt on dates without a payout.
+                if(statement.Where(e=>e.Day>=saved.Day).GroupBy(e=>e.Day).Any(day=>
+                    day.Any(e=>e.Movement?.Kind=="payout") && day.Last().Balance<0))
+                    throw new InvalidOperationException("مبلغ دفعة المستحقات يتجاوز رصيد الشريك بعد استرداد الخسائر، أو يخل بتغطية دفعة لاحقة. سجّل السلفة صراحةً عند إنشاء دين على الشريك.");
+            }
+            db.Insert(saved);
+            GeneralJournal.Read(db,DateTime.MinValue,DateTime.MaxValue);
+            db.Insert(Audit("ترحيل سند الشريك",nameof(FarmPartnerMovement),saved.Id,null,saved));
+            savedId=saved.Id;
+        });
+        return savedId;
+    }
+
+    public async Task<string> SaveVoucherAsync(LedgerVoucher voucher)
+    {
+        if(!_session.CanRecordPayments) throw new InvalidOperationException("ترحيل سند اليومية متاح للمدير أو المحاسب.");
+        if(!Ledger.ManualAccounts.Contains(voucher.Debit) || !Ledger.ManualAccounts.Contains(voucher.Credit) ||
+           voucher.Debit==voucher.Credit || voucher.Cents<=0 || voucher.Cents>Ledger.MaximumAmount*100m ||
+           voucher.Day<=0 || voucher.Day>DateTime.MaxValue.Ticks ||
+           string.IsNullOrWhiteSpace(voucher.Memo) || voucher.Memo.Trim().Length>200)
+            throw new InvalidOperationException("اختر حسابين مختلفين وراجع البيان والمبلغ والتاريخ.");
+        if(!ValidDate(new DateTime(voucher.Day))) throw new InvalidOperationException("لا يُرحّل سند بتاريخ مستقبلي.");
+        var id=string.IsNullOrEmpty(voucher.Id)?Guid.NewGuid().ToString("N"):voucher.Id;
+        if(!Guid.TryParseExact(id,"N",out _)) throw new InvalidOperationException("معرّف السند غير صالح.");
+        await WriteAsync(db =>
+        {
+            if(db.Find<LedgerVoucher>(id) is not null) throw new InvalidOperationException("السند مرحّل بالفعل ولا يمكن استبداله.");
+            var saved=new LedgerVoucher
+            {
+                Id=id,Day=new DateTime(voucher.Day).Date.Ticks,Memo=voucher.Memo.Trim(),
+                Debit=voucher.Debit,Credit=voucher.Credit,Cents=voucher.Cents,UserId=_session.CurrentUser!.Id
+            };
+            db.Insert(saved);
+            GeneralJournal.Read(db,DateTime.MinValue,DateTime.MaxValue);
+            var audit=Audit("ترحيل سند اليومية",nameof(LedgerVoucher),0,null,saved);
+            audit.EntityId=id;
+            db.Insert(audit);
+        });
+        return id;
     }
 
     public async Task<List<AppUser>> GetUsersAsync()
@@ -729,12 +961,12 @@ public sealed class QatFarmService
     public async Task SaveUserAsync(UserEditModel model)
     {
         EnsureAdmin();
+        if(!Enum.IsDefined(model.Role)) throw new InvalidOperationException("دور المستخدم غير صالح.");
         if(!string.IsNullOrWhiteSpace(model.Password) && model.Password.Trim().Length<8)
             throw new InvalidOperationException("كلمة المرور يجب ألا تقل عن 8 أحرف.");
         if (string.IsNullOrWhiteSpace(model.FullName) || string.IsNullOrWhiteSpace(model.Email))
             throw new InvalidOperationException("الاسم والبريد مطلوبان.");
-        var connection = await DbAsync();
-        await connection.RunInTransactionAsync(db =>
+        await WriteAsync(db =>
         {
             var email = model.Email.Trim().ToLowerInvariant();
 
@@ -798,14 +1030,27 @@ public sealed class QatFarmService
         List<InvoiceExpense> Expenses, Dictionary<long,string> QatTypes, Dictionary<long,string> ExpenseTypes)>
         GetInvoiceDetailsAsync(long id)
     {
-        var db = await DbAsync();
-        var invoice = await db.FindAsync<SalesInvoice>(id) ?? throw new InvalidOperationException("الفاتورة غير موجودة.");
-        var farm = await db.FindAsync<Farm>(invoice.FarmId) ?? new Farm { Name = "غير معروف" };
-        var customer = invoice.CustomerId.HasValue ? await db.FindAsync<Customer>(invoice.CustomerId.Value) : null;
-        var items = await db.Table<SalesInvoiceItem>().Where(x => x.InvoiceId == id && !x.IsDeleted).ToListAsync();
-        var expenses = await db.Table<InvoiceExpense>().Where(x => x.InvoiceId == id && !x.IsDeleted).ToListAsync();
-        var qatTypes = (await db.Table<QatType>().ToListAsync()).ToDictionary(x => x.Id, x => x.Name);
-        var expenseTypes = (await db.Table<DailyExpenseType>().ToListAsync()).ToDictionary(x => x.Id, x => x.Name);
-        return (invoice, farm, customer, items, expenses, qatTypes, expenseTypes);
+        var snapshot=await GetInvoiceReportDataAsync(id);
+        return (snapshot.Invoice,snapshot.Farm,snapshot.Customer,snapshot.Items,snapshot.Expenses,snapshot.QatTypes,snapshot.ExpenseTypes);
+    }
+
+    public async Task<InvoiceReportData> GetInvoiceReportDataAsync(long id)
+    {
+        InvoiceReportData? result=null;
+        await _db.ReadSnapshotAsync(db=>result=ReadInvoiceReportData(db,id));
+        return result!;
+    }
+
+    private static InvoiceReportData ReadInvoiceReportData(SQLiteConnection db,long id)
+    {
+            var invoice=db.Find<SalesInvoice>(id) ?? throw new InvalidOperationException("الفاتورة غير موجودة.");
+            var farm=db.Find<Farm>(invoice.FarmId) ?? new Farm{Name="غير معروف"};
+            var customer=invoice.CustomerId.HasValue?db.Find<Customer>(invoice.CustomerId.Value):null;
+            var items=db.Table<SalesInvoiceItem>().Where(x=>x.InvoiceId==id && !x.IsDeleted).OrderBy(x=>x.Id).ToList();
+            var expenses=db.Table<InvoiceExpense>().Where(x=>x.InvoiceId==id && !x.IsDeleted).OrderBy(x=>x.Id).ToList();
+            var qatTypes=db.Table<QatType>().ToList().ToDictionary(x=>x.Id,x=>x.Name);
+            var expenseTypes=db.Table<DailyExpenseType>().ToList().ToDictionary(x=>x.Id,x=>x.Name);
+            var receipts=db.Query<CustomerPayment>("SELECT * FROM CustomerPayments WHERE SalesInvoiceId=? AND IsDeleted=0 ORDER BY PaymentDate,Id",id);
+            return new InvoiceReportData(invoice,farm,customer,items,expenses,qatTypes,expenseTypes,receipts);
     }
 }

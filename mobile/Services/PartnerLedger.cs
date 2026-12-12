@@ -23,9 +23,10 @@ public static class PartnerLedger
             switch(m.Kind)
             {
                 case "capital":
-                    Add("120","301",m.Amount-m.PartnerFunded," — تمويل المالك الشخصي");
-                    Add("120","203",m.PartnerFunded," — تمويل الشريك الشخصي");
-                    Add("203","304",m.Amount-FarmSettlement.Money(m.Amount*policy.OwnerPercent/100)," — تخصيص رأس المال للشريك");
+                    var allocation=m.CapitalAllocation(policy);
+                    Add("120","301",allocation.OwnerFunding," — تمويل المالك الشخصي");
+                    Add("120","203",allocation.PartnerFunding," — تمويل الشريك الشخصي");
+                    Add("203","304",allocation.PartnerCapital," — تخصيص رأس المال للشريك");
                     break;
                 case "opening-credit": Add("301","203",m.Amount);break;
                 case "opening-debt": Add("203","301",m.Amount);break;

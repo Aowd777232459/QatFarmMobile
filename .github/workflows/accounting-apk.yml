@@ -40,6 +40,8 @@ jobs:
         run: |
           dotnet workload install maui-android --skip-manifest-update
           dotnet build mobile -t:InstallAndroidDependencies -p:AcceptAndroidSDKLicenses=True
+      - name: Install PDF verification tools
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - name: Build ARM64 Release
         run: dotnet publish mobile -c Release -r android-arm64
       - name: Sign and verify the release on manual dispatch
@@ -53,13 +55,13 @@ jobs:
           key="$RUNNER_TEMP/awad.keystore"
           trap 'rm -f "$key"' EXIT
           printf '%s' "$AWAD_KEYSTORE" | base64 -d > "$key"
-          apk="AwadSoft-3.1.0-arm64.apk"
-          "$tools/apksigner" sign --ks "$key" --ks-key-alias qatfarm --ks-pass env:AWAD_PASSWORD --key-pass env:AWAD_PASSWORD --out "$apk" mobile/bin/Release/net10.0-android36.0/android-arm64/com.qatfarm.mobile.apk
+          apk="AwadSoft-3.1.1-arm64.apk"
+          "$tools/apksigner" sign --debuggable-apk-permitted false --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks "$key" --ks-key-alias qatfarm --ks-pass env:AWAD_PASSWORD --key-pass env:AWAD_PASSWORD --out "$apk" mobile/bin/Release/net10.0-android36.0/android-arm64/com.qatfarm.mobile.apk
           "$tools/apksigner" verify --print-certs "$apk" > cert.txt
-          grep -i '3de6eb545c5d9ebb295652da3c14a289ae4c73064971d3d8a10f6c1d12a1de85' cert.txt
+          grep -i '88d8591ebce554712fd8aa53dcc470a17339ce0a9bfceeed8dce17a36086b2db' cert.txt
           "$tools/zipalign" -c -P 16 4 "$apk"
           "$tools/aapt" dump badging "$apk" > manifest.txt
-          grep -F "name='com.qatfarm.mobile' versionCode='310'" manifest.txt
+          grep -F "name='com.qatfarm.mobile' versionCode='311'" manifest.txt
           grep -F "native-code: 'arm64-v8a'" manifest.txt
           python3 tests/verify_release.py "$apk"
           sha256sum "$apk" > "$apk.sha256"
@@ -80,10 +82,18 @@ jobs:
           target: google_apis
           script: |
             python3 tests/android_smoke.py
+            python3 tests/android_invoice_pdf.py verified/tests.apk --reset --output verified/android
             if adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a; then adb uninstall com.qatfarm.mobile && python3 tests/android_smoke.py mobile/bin/Release/net10.0-android36.0/android-arm64/publish/*-Signed.apk; fi
+      - name: Upload Android and PDF verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AwadSoft-3.1.1-android-verification
+          path: verified/android/
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && inputs.sign_release
         with:
-          name: AwadSoft-3.1.0-arm64
+          name: AwadSoft-3.1.1-arm64
           path: AwadSoft-*.apk*
           if-no-files-found: error

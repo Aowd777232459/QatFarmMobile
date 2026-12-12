@@ -60,9 +60,9 @@
 </div>
 
 <div class="summary-strip">
- <span>الإجمالي: <b>@rows.Sum(x=>x.Expense.Amount).ToString("N2")</b></span>
- <span>المدفوع: <b>@rows.Sum(x=>x.Expense.PaidAmount).ToString("N2")</b></span>
- <span>الديون: <b>@rows.Sum(x=>x.Outstanding).ToString("N2")</b></span>
+ <span>الإجمالي: <b>@ArabicNumbers.Money(rows.Sum(x=>x.Expense.Amount))</b></span>
+ <span>المدفوع: <b>@ArabicNumbers.Money(rows.Sum(x=>x.Expense.PaidAmount))</b></span>
+ <span>الديون: <b>@ArabicNumbers.Money(rows.Sum(x=>x.Outstanding))</b></span>
 </div>
 
 <div class="card-list">

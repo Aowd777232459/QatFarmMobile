@@ -10,16 +10,40 @@ public sealed class MobileDb
     private readonly SemaphoreSlim _gate = new(1, 1);
     private SQLiteAsyncConnection? _db;
     private bool _initialized;
+    private long _generation;
     private CancellationTokenSource? _archiveCancel;
     private Task? _archiveTask;
     public string DatabasePath {get;}=Path.Combine(FileSystem.AppDataDirectory, "QatFarmMobile.db3");
+    public event Action? Replaced;
+
+    // Financial operations share a gate with restore. A queued write must never
+    // apply old screen state to a database that was replaced while it waited.
+    public Task WriteAsync(Action<SQLiteConnection> apply) => MaintainAsync(db=>db.RunInTransactionAsync(apply));
+    internal Task ReadSnapshotAsync(Action<SQLiteConnection> read) => MaintainAsync(db=>db.RunInTransactionAsync(read));
+
+    public async Task MaintainAsync(Func<SQLiteAsyncConnection,Task> action)
+    {
+        var generation=Interlocked.Read(ref _generation);
+        await _gate.WaitAsync();
+        try
+        {
+            if(!_initialized)await OpenLockedAsync();
+            if(generation!=Interlocked.Read(ref _generation))
+                throw new InvalidOperationException("تغيرت قاعدة البيانات أثناء العملية. افتح الصفحة مجددًا ثم أعد المحاولة.");
+            await action(_db!);
+        }
+        finally{_gate.Release();}
+    }
 
     internal async Task ApplySyncAsync(Action<SQLiteConnection> apply)
     {
+        var generation=Interlocked.Read(ref _generation);
         await InitializeAsync();
         await _gate.WaitAsync();
         try
         {
+            if(generation!=Interlocked.Read(ref _generation))
+                throw new InvalidOperationException("تغيرت قاعدة البيانات. ابدأ جلسة مزامنة جديدة.");
             await SavePrivateAsync(_db!,"sync");
             await _db!.RunInTransactionAsync(apply);
         }
@@ -51,7 +75,13 @@ public sealed class MobileDb
         if(version<Integrity.Version && await _db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='AppUsers'")!=0)
             await SavePrivateAsync(_db, "upgrade",false);
         await _db.EnableWriteAheadLoggingAsync();
-        await PrepareAsync(_db);
+        try {await PrepareAsync(_db);}
+        catch
+        {
+            await _db.CloseAsync();
+            _db=null;
+            throw;
+        }
         _initialized=true;
         StartArchive();
     }
@@ -62,42 +92,47 @@ public sealed class MobileDb
         _archiveTask=Task.WhenAll(LocalArchive.RunAsync(_db!,_archiveCancel.Token),AutoBackupAsync(_db!,_archiveCancel.Token));
     }
 
-    private static async Task PrepareAsync(SQLiteAsyncConnection db)
+    private static Task PrepareAsync(SQLiteAsyncConnection db)=>db.RunInTransactionAsync(c=>
     {
-        await db.CreateTablesAsync(CreateFlags.None,
+        // Superseded sales-summary publishers must not run during local upgrades.
+        // Their historical outbox rows stay intact; full financial sync owns the new path.
+        c.Execute("DROP TRIGGER IF EXISTS SalesSyncInvoiceINSERT");
+        c.Execute("DROP TRIGGER IF EXISTS SalesSyncInvoiceUPDATE");
+        c.CreateTables(CreateFlags.None,
                 typeof(AppUser), typeof(Farm), typeof(Customer), typeof(Creditor),
                 typeof(CultivationExpenseType), typeof(CultivationExpense),
                 typeof(CultivationDebtPayment), typeof(QatType), typeof(DailyExpenseType),
                 typeof(SalesInvoice), typeof(SalesInvoiceItem), typeof(InvoiceExpense),
                 typeof(CustomerPayment), typeof(AuditLog), typeof(SystemSetting),
                 typeof(LedgerVoucher), typeof(FarmSettlementPolicy), typeof(FarmPartnerMovement));
-        await db.ExecuteAsync("UPDATE SalesInvoices SET ZakatAfterExpenses=0 WHERE ZakatAfterExpenses IS NULL");
-        await SeedAsync(db);
-        await LocalArchive.InstallAsync(db);
-        await db.ExecuteAsync($"PRAGMA user_version={Integrity.Version}");
-    }
+        c.Execute("UPDATE SalesInvoices SET ZakatAfterExpenses=0 WHERE ZakatAfterExpenses IS NULL");
+        Seed(c);
+        LocalArchive.Install(c);
+        Integrity.Financial(c);
+        c.Execute($"PRAGMA user_version={Integrity.Version}");
+    });
 
-    private static async Task SeedAsync(SQLiteAsyncConnection db)
+    private static void Seed(SQLiteConnection db)
     {
-        if (await db.Table<CultivationExpenseType>().CountAsync() == 0)
+        if (db.Table<CultivationExpenseType>().Count() == 0)
         {
             foreach (var name in new[] {"السقي","أجور العمال","السم الحديدي","السماد","المبيدات","النقل","الصيانة","أخرى"})
-                await db.InsertAsync(new CultivationExpenseType { Name = name });
+                db.Insert(new CultivationExpenseType { Name = name });
         }
 
-        if (await db.Table<QatType>().CountAsync() == 0)
+        if (db.Table<QatType>().Count() == 0)
         {
             foreach (var name in new[] {"أميال رقم واحد","أميال مخضر","بزغة مخضر","قات عادي","نوع آخر"})
-                await db.InsertAsync(new QatType { Name = name });
+                db.Insert(new QatType { Name = name });
         }
 
         // Add missing categories on both fresh and existing installations.
-        var invoiceTypes = await db.Table<DailyExpenseType>().ToListAsync();
+        var invoiceTypes = db.Table<DailyExpenseType>().ToList();
         foreach (var name in new[] {"عمال","نقل","سقي","تغليف","عمولة","أخرى",
             "السقي","أجور العمال","السماد","السماد الحديدي","السم الحديدي","المبيدات","الصيانة"})
         {
             if (!invoiceTypes.Any(x => x.Name == name))
-                await db.InsertAsync(new DailyExpenseType { Name = name });
+                db.Insert(new DailyExpenseType { Name = name });
         }
     }
 
@@ -122,6 +157,7 @@ public sealed class MobileDb
         {
             await db.ExecuteAsync("VACUUM INTO ?",tmp);
             if(validate)await ValidateAsync(tmp);
+            using(var file=new FileStream(tmp,FileMode.Open,FileAccess.ReadWrite,FileShare.Read))file.Flush(true);
             File.Move(tmp,path,true);
             foreach(var old in Snapshots().Where(x=>Path.GetFileName(x).StartsWith(reason+"-")).Skip(reason=="daily"?7:3))
                 File.Delete(old);
@@ -168,8 +204,7 @@ public sealed class MobileDb
 
     public async Task CheckAsync()
     {
-        var db=await GetAsync();
-        await db.RunInTransactionAsync(c=>{Integrity.Schema(c);Integrity.Financial(c);});
+        await ReadSnapshotAsync(c=>{Integrity.Schema(c);Integrity.Financial(c);});
     }
 
     private async Task StopArchiveAsync()
@@ -195,7 +230,9 @@ public sealed class MobileDb
                     throw new InvalidDataException("ملف غير مدعوم.");
                 foreach(var item in c.Query<Trigger>("SELECT name AS Name FROM sqlite_master WHERE type='trigger'"))
                 {
-                    if(!item.Name.StartsWith("Archive_",StringComparison.Ordinal))throw new InvalidDataException("مشغّل غير معتمد في الملف.");
+                    if(!item.Name.StartsWith("Archive_",StringComparison.Ordinal) &&
+                       item.Name is not ("SalesSyncInvoiceINSERT" or "SalesSyncInvoiceUPDATE"))
+                        throw new InvalidDataException("مشغّل غير معتمد في الملف.");
                     c.Execute("DROP TRIGGER \""+item.Name.Replace("\"","\"\"")+"\"");
                 }
             });
@@ -211,6 +248,7 @@ public sealed class MobileDb
     {
         await InitializeAsync();
         var temp=DatabasePath+".import-"+Guid.NewGuid().ToString("N");
+        var replaced=false;
         try
         {
             await using(var output=File.Create(temp)){await source.CopyToAsync(output);output.Flush(true);}
@@ -224,12 +262,13 @@ public sealed class MobileDb
                     var previous=await SavePrivateAsync(_db!,"restore",false);
                     if(await _db!.ExecuteScalarAsync<int>("PRAGMA wal_checkpoint(TRUNCATE)")!=0)
                         throw new IOException("قاعدة البيانات مشغولة. أعد المحاولة بعد انتهاء الحفظ.");
+                    Interlocked.Increment(ref _generation);
                     await _db.CloseAsync();
                     _db=null;
                     _initialized=false;
                     foreach(var suffix in new[]{"-wal","-shm","-journal"})File.Delete(DatabasePath+suffix);
                     File.Move(temp,DatabasePath,true);
-                    try {await OpenLockedAsync();}
+                    try {await OpenLockedAsync();replaced=true;}
                     catch
                     {
                         if(_db!=null)await _db.CloseAsync();
@@ -249,6 +288,10 @@ public sealed class MobileDb
             }
             finally{_gate.Release();}
         }
-        finally {foreach(var suffix in new[]{"","-wal","-shm","-journal"})File.Delete(temp+suffix);}
+        finally
+        {
+            foreach(var suffix in new[]{"","-wal","-shm","-journal"})File.Delete(temp+suffix);
+            if(replaced)Replaced?.Invoke();
+        }
     }
 }

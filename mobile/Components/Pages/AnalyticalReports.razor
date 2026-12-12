@@ -124,6 +124,7 @@ else
     private List<Farm> farms=[];
     private long farmId;
     private FarmSettlementPolicy? policy;
+    private AnalyticalReportData? report;
     private DateTime startDate=DateTime.Today,anchor=DateTime.Today,endDate=DateTime.Today,from,to;
     private string ownerText="100",shareText="0";
     private AnalyticalCollectionReport collections=new([],[]);
@@ -145,7 +146,7 @@ else
     protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments)farms=await Service.GetFarmsAsync();}
     private async Task ChangeFarm(ChangeEventArgs e){
         if(busy)return;
-        loaded=false;policy=null;message="";
+        loaded=false;policy=null;report=null;message="";
         ownerText="100";shareText=initialLossText=partnerFundedText="0";startDate=movementDate=DateTime.Today;
         movementAmountText=movementRef=movementMemo=movementSource=movementAccount="";
         movementKind="advance";
@@ -154,7 +155,6 @@ else
         busy=true;
         try{
             var db=await Database.GetAsync();
-            await db.CreateTableAsync<FarmSettlementPolicy>();
             policy=await db.FindAsync<FarmSettlementPolicy>(farmId);
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
@@ -163,9 +163,8 @@ else
         if(own<0||own>100||share<0||share>100||initialLoss<0||initialLoss!=FarmSettlement.Money(initialLoss)||startDate.Date>DateTime.Today){message="راجع تاريخ البداية والنسب والمبلغ.";return;}
         busy=true;message="";
         try{
-            var db=await Database.GetAsync();await db.CreateTableAsync<FarmSettlementPolicy>();
             var p=new FarmSettlementPolicy{FarmId=farmId,OwnerPercent=own,ShareOfPartnerPercent=share,StartDate=startDate.Date,OpeningLoss=initialLoss};
-            await db.InsertAsync(p);policy=p;message="تم اعتماد الإعدادات.";
+            await Service.SaveSettlementPolicyAsync(p);policy=p;message="تم اعتماد الإعدادات.";
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
     private async Task SaveMovement(){
@@ -178,15 +177,10 @@ else
         }
         busy=true;message="";
         try{
-            var db=await Database.GetAsync();await db.CreateTableAsync<FarmPartnerMovement>();
-            var existing=(await db.Table<FarmPartnerMovement>().ToListAsync()).Where(x=>x.FarmId==farmId).ToList();
-            if(existing.Any(x=>x.Reference.Equals(movementRef.Trim(),StringComparison.OrdinalIgnoreCase)))throw new InvalidOperationException("رقم السند مستخدم من قبل.");
-            if(movementKind.StartsWith("opening")&&(movementDate.Date!=policy.StartDate.Date||existing.Any(x=>x.Kind.StartsWith("opening"))))
-                throw new InvalidOperationException("الرصيد الافتتاحي يسجل مرة واحدة في تاريخ بداية التصفية.");
             var row=new FarmPartnerMovement{FarmId=farmId,Day=movementDate.Date,Kind=movementKind,Amount=movementAmount,
                 PartnerFunded=movementKind=="capital"?partnerFunded:0,Memo=movementMemo.Trim(),Reference=movementRef.Trim(),
                 FundingSource=movementSource.Trim(),FundingAccount=movementKind is "advance" or "obligation" or "payout" or "repayment"?movementAccount:"",UserId=Session.CurrentUser!.Id};
-            await db.InsertAsync(row);loaded=false;movementAmountText="";partnerFundedText="0";movementMemo="";movementRef="";movementSource="";movementAccount="";
+            await Service.SavePartnerMovementAsync(row);loaded=false;movementAmountText="";partnerFundedText="0";movementMemo="";movementRef="";movementSource="";movementAccount="";
             message="تم تسجيل السند في الحساب الجاري، دون تحميله على رأس البيع.";
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
@@ -199,45 +193,28 @@ else
             if(to<from)throw new InvalidOperationException("نهاية الفترة تسبق البداية.");
             if(to<policy.StartDate.Date)throw new InvalidOperationException("الفترة تسبق تاريخ بدء التصفية.");
             if(from<policy.StartDate.Date)from=policy.StartDate.Date;
-            var db=await Database.GetAsync();
-            var invoices=(await db.Table<SalesInvoice>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.Status==InvoiceStatus.Posted&&x.InvoiceDate.Date>=policy.StartDate.Date&&x.InvoiceDate.Date<=to).ToList();
-            var costs=(await db.Table<CultivationExpense>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.ExpenseDate.Date>=policy.StartDate.Date&&x.ExpenseDate.Date<=to).ToList();
-            collections=await Service.CollectionsAsync(farmId,from,to);
-            var all=FarmSettlement.Calculate(invoices,costs,policy);
-            rows=all.Where(x=>x.Invoice.InvoiceDate.Date>=from).ToList();
-            decimal lossOnInvoice(SettlementLine x)=>x.AddedLoss;
-            opening=FarmSettlement.Money(policy.OpeningLoss+costs.Where(c=>c.ExpenseDate.Date<from).Sum(c=>FarmSettlement.Money(Math.Max(0,c.Amount)))
-                +all.Where(x=>x.Invoice.InvoiceDate.Date<from).Sum(lossOnInvoice)-all.Where(x=>x.Invoice.InvoiceDate.Date<from).Sum(x=>x.Recovery));
-            newLoss=FarmSettlement.Money(costs.Where(c=>c.ExpenseDate.Date>=from).Sum(c=>FarmSettlement.Money(Math.Max(0,c.Amount)))+rows.Sum(lossOnInvoice));
-            closing=FarmSettlement.Money(opening+newLoss-rows.Sum(x=>x.Recovery));
-            await db.CreateTableAsync<FarmPartnerMovement>();
-            var movements=(await db.Table<FarmPartnerMovement>().ToListAsync()).Where(x=>x.FarmId==farmId&&x.Day.Date<=to);
-            allPartner=PartnerSettlement.Calculate(all,movements,policy);
-            partnerOpening=allPartner.LastOrDefault(x=>x.Day<from)?.Balance??0;
-            partnerRows=allPartner.Where(x=>x.Day>=from).ToList();
-            partnerClosing=allPartner.LastOrDefault()?.Balance??0;
+            report=await Service.GetAnalyticalReportDataAsync(farmId,from,to);
+            policy=report.Policy;from=report.From;to=report.To;
+            rows=report.Rows;collections=report.Collections;
+            opening=report.Opening;newLoss=report.NewLoss;closing=report.Closing;
+            allPartner=report.AllPartner;partnerRows=report.PartnerRows;
+            partnerOpening=report.PartnerOpening;partnerClosing=report.PartnerClosing;
             loaded=true;return true;
         }catch(Exception ex){message=ex.Message;return false;}
     }
     private async Task Load(){if(busy)return;busy=true;try{await Refresh();}finally{busy=false;}}
     private async Task Export(){
         if(busy)return;busy=true;
-        try{if(!await Refresh()||policy is null)return;
-            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,from,to,rows,policy,opening,newLoss,closing,false,partnerRows,partnerOpening,partnerClosing);
+        try{if(!await Refresh()||report is null)return;
+            var path=await AnalyticalPdf.CreateAsync(report);
             await Pdf.SharePdfAsync(path,"التقرير المحاسبي التحليلي");
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
     private async Task ExportOne(SettlementLine row){
         if(busy||policy is null||!Session.CanRecordPayments)return;busy=true;
         try{
-            var date=row.Invoice.InvoiceDate.Date;
-            var idx=allPartner.FindIndex(x=>x.InvoiceId==row.Invoice.Id);
-            if(idx<0)throw new InvalidOperationException("تعذر مطابقة الفاتورة مع الحساب الجاري.");
-            var previous=allPartner.FindLastIndex(idx-1<0?0:idx-1,x=>x.InvoiceId!=0 && x.InvoiceId!=row.Invoice.Id);
-            if(idx==0)previous=-1;
-            var related=allPartner.Skip(previous+1).Take(idx-previous).ToList();
-            var previousBalance=previous>=0?allPartner[previous].Balance:0;
-            var path=await AnalyticalPdf.CreateAsync(Service,farms.First(f=>f.Id==farmId).Name,date,date,new[]{row},policy,row.Opening,row.AddedLoss,row.Closing,true,related,previousBalance,allPartner[idx].Balance);
+            var current=await Service.GetAnalyticalReportDataAsync(farmId,row.Invoice.InvoiceDate.Date,row.Invoice.InvoiceDate.Date,row.Invoice.Id);
+            var path=await AnalyticalPdf.CreateAsync(current);
             await Pdf.SharePdfAsync(path,"فاتورة تحليلية");
         }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }

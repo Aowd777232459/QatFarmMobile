@@ -25,6 +25,10 @@ public sealed class LedgerVoucher
 
 public static class Ledger
 {
+    // Keep each entered amount well below the signed-cent and SQLite REAL limits.
+    // Running totals are checked separately so an overflow never becomes a balance.
+    public const decimal MaximumAmount = 9999999999999m;
+
     public static readonly IReadOnlyDictionary<string,string> Accounts = new Dictionary<string,string>
     {
         ["101"]="الصندوق", ["102"]="البنك", ["103"]="مقبوضات غير مفصلة",

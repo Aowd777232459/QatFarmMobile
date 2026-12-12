@@ -14,6 +14,7 @@ public sealed record GeneralJournal(List<Posting> Period, List<Balance> Balances
 {
     public static GeneralJournal Read(SQLiteConnection db, DateTime from, DateTime until)
     {
+        if(from.Date>until.Date) throw new ArgumentException("نهاية فترة المحاسبة تسبق بدايتها.");
         var limit = until.Date == DateTime.MaxValue.Date ? long.MaxValue : until.Date.AddDays(1).Ticks;
         var all = db.Query<Posting>(Ledger.JournalSql, limit);
         var policies = db.Table<FarmSettlementPolicy>().ToList();

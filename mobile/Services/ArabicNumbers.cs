@@ -33,7 +33,7 @@ public static class ArabicNumbers
             n=decimal.Truncate(n/1000m);
             if(g==0) continue;
             string part=scale==0?Group(g):g==1?Singular[scale]:g==2?Dual[scale]:
-                Group(g)+" "+(g>=3 && g<=10?Plural[scale]:Singular[scale]);
+                (g==200?"مائتا":Group(g))+" "+(g>=3 && g<=10?Plural[scale]:Singular[scale]);
             groups.Insert(0,part);
         }
         return string.Join(" و",groups);
@@ -48,9 +48,12 @@ public static class ArabicNumbers
         return sign+Integer(whole)+(fraction==0?"":" و"+Integer(fraction)+" من مائة");
     }
     public static string MoneyWords(decimal value) => Words(value)+" (ريال يمني)";
-    public static string Money(decimal value) => value.ToString("N2",CultureInfo.InvariantCulture)+" — "+MoneyWords(value);
-    public static string Count(decimal value) => value.ToString("0.##",CultureInfo.InvariantCulture)+" — "+Words(value);
-    public static string Percent(decimal value) => value.ToString("0.##",CultureInfo.InvariantCulture)+"% — "+Words(value)+" بالمائة";
+    // Use the same rounding rule for digits and words, including a half-cent.
+    // Formatting the unrounded decimal uses a different midpoint rule in .NET.
+    private static decimal DisplayValue(decimal value) => decimal.Round(value,2,MidpointRounding.AwayFromZero);
+    public static string Money(decimal value) => DisplayValue(value).ToString("N2",CultureInfo.InvariantCulture)+" — "+MoneyWords(value);
+    public static string Count(decimal value) => DisplayValue(value).ToString("0.##",CultureInfo.InvariantCulture)+" — "+Words(value);
+    public static string Percent(decimal value) => DisplayValue(value).ToString("0.##",CultureInfo.InvariantCulture)+"% — "+Words(value)+" بالمائة";
     public static decimal ZakatBase(decimal gross,decimal expenses,bool afterExpenses) =>
         Math.Max(0m,afterExpenses?gross-expenses:gross);
     public static decimal Zakat(decimal gross,decimal expenses,decimal percent,bool afterExpenses) =>
@@ -61,7 +64,7 @@ public static class ArabicNumbers
     public static bool TryInput(string? raw, out decimal value, bool whole=false)
     {
         value=0;
-        if(string.IsNullOrWhiteSpace(raw)) return false;
+        if(string.IsNullOrWhiteSpace(raw) || raw.Length>128) return false;
         var s=new System.Text.StringBuilder();
         foreach(char c in raw.Trim())
         {
@@ -74,8 +77,10 @@ public static class ArabicNumbers
         string normalized=s.ToString();
         // Commas must be genuine thousands separators, never a decimal guess.
         if(!System.Text.RegularExpressions.Regex.IsMatch(normalized,@"^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]{0,2})?$")) return false;
-        if(!decimal.TryParse(normalized.Replace(",",""),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out value)) return false;
-        return whole ? value<=int.MaxValue && !normalized.Contains('.') : value<=1000000000000m;
+        if(!decimal.TryParse(normalized.Replace(",",""),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var parsed)) return false;
+        if(whole ? parsed>int.MaxValue || normalized.Contains('.') : parsed>1000000000000m) return false;
+        value=parsed;
+        return true;
     }
     public static string BasisLabel(bool afterExpenses) => afterExpenses?"بعد خصم مصروفات الفاتورة":"قبل خصم المصروفات (إجمالي البيع)";
 }

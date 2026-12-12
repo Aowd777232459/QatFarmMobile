@@ -1,4 +1,4 @@
-"""Check a production package against the original repository's signing certificate."""
+"""Verify the release package against Awad Soft's dedicated production certificate."""
 import os
 from pathlib import Path
 import re
@@ -15,11 +15,11 @@ def run(tool, *arguments):
     return subprocess.check_output([sdk / tool, *arguments, apk], text=True)
 
 cert = run("apksigner", "verify", "--verbose", "--print-certs")
-assert "Signer #1 certificate SHA-256 digest: 3de6eb545c5d9ebb295652da3c14a289ae4c73064971d3d8a10f6c1d12a1de85" in cert
+assert "Signer #1 certificate SHA-256 digest: 88d8591ebce554712fd8aa53dcc470a17339ce0a9bfceeed8dce17a36086b2db" in cert
 assert "Number of signers: 1" in cert and "Verified using v2 scheme (APK Signature Scheme v2): true" in cert
 run("zipalign", "-c", "-P", "16", "4")
 info = run("aapt", "dump", "badging")
-assert "package: name='com.qatfarm.mobile' versionCode='310' versionName='3.1.0'" in info
+assert "package: name='com.qatfarm.mobile' versionCode='311' versionName='3.1.1'" in info
 assert "native-code: 'arm64-v8a'" in info and "application-debuggable" not in info
 assert "targetSdkVersion:'36'" in info and "application-label-ar:'عواد سوفت — Awad Soft'" in info
 manifest = subprocess.check_output([sdk/"aapt","dump","xmltree",apk,"AndroidManifest.xml"],text=True)
@@ -28,7 +28,7 @@ for label in ["ZakatReceiver", "BOOT_COMPLETED", "MY_PACKAGE_REPLACED", "POST_NO
 with zipfile.ZipFile(apk) as package:
     assert not package.testzip()
     paths = set(package.namelist())
-    assert not any(s.lower().endswith((".keystore",".jks",".db3")) for s in paths)
+    assert not any(s.lower().endswith((".keystore",".jks",".p12",".pfx",".db3")) for s in paths)
     root = "assets/wwwroot/"
     html = package.read(root+"index.html").decode()
     for file in re.findall(r'(?:src|href)="([^"]+)"',html):

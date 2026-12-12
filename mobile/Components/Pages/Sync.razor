@@ -12,6 +12,7 @@
   <h2>اتصال مباشر ومشفّر</h2>
   <p>صل الهاتفين بالشبكة المحلية نفسها. ابدأ الإرسال من الهاتف الذي يحمل أحدث البيانات، وافتح الاستلام على الآخر. أبقِ الصفحتين مفتوحتين.</p>
   <p>تشمل المزامنة المزارع والفواتير والحسابات والتصفية، وتبقى حسابات الدخول خاصة بكل جهاز. تحفظ نسخة قبل الاستلام وتتوقف العملية عند اختلاف التعديلات على الهاتفين.</p>
+  <p>سجّل العمليات على هاتف واحد بين عمليتي المزامنة. إذا عُدّلت البيانات على الهاتفين، تُحفظ النسختان ويظهر تعارض يحتاج مراجعة قبل المتابعة.</p>
   <label>عنوان هذا الجهاز</label>
   <select class="form-control" disabled="@busy" @bind="local">
    @foreach(var address in addresses){<option>@address</option>}
@@ -55,9 +56,18 @@ else{<p>هذه الخدمة للمدير فقط.</p>}
     cancel=new(TimeSpan.FromMinutes(3));
     try{
         status=send?"بانتظار اتصال المستلم…":"جاري التحقق والاستلام…";
-        if(send){code=PhoneSync.NewCode();await PhoneSync.SendAsync(Database,Session,ip,code,cancel.Token);}
-        else await PhoneSync.ReceiveAsync(Database,Session,ip,secret.Trim(),cancel.Token);
-        status="تمت المزامنة ومطابقة البيانات المالية.";
+        if(send)
+        {
+            code=PhoneSync.NewCode();
+            await PhoneSync.SendAsync(Database,Session,ip,code,cancel.Token);
+            status="أكد الهاتف الآخر استلام البيانات ومطابقتها ماليًا.";
+        }
+        else
+        {
+            var result=await PhoneSync.ReceiveAsync(Database,Session,ip,secret.Trim(),cancel.Token);
+            status=result.ConfirmationSent?"تم استلام البيانات وحفظها ومطابقتها ماليًا.":
+                "تم حفظ البيانات ومطابقتها على هذا الهاتف، لكن انقطع الاتصال قبل تأكيدها للمرسل. يمكن إعادة المزامنة بأمان.";
+        }
     }catch(OperationCanceledException){status="انتهت مهلة الاتصال أو أُلغي الطلب.";}
     catch(InvalidDataException ex){status=ex.Message;}
     catch(Exception){status="لم نتلقَّ تأكيد المزامنة. تحقق من الشبكة والعنوان وابدأ برمز جديد.";}

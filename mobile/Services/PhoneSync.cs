@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using QatFarm.Mobile.Data;
 using QatFarm.Mobile.Models;
 using SQLite;
@@ -20,8 +21,13 @@ public static class PhoneSync
         typeof(Farm),typeof(Customer),typeof(Creditor),typeof(CultivationExpenseType),typeof(QatType),typeof(DailyExpenseType),
         typeof(CultivationExpense),typeof(CultivationDebtPayment),typeof(SalesInvoice),typeof(SalesInvoiceItem),
         typeof(InvoiceExpense),typeof(CustomerPayment),typeof(LedgerVoucher),typeof(FarmSettlementPolicy),typeof(FarmPartnerMovement)];
-    private static readonly JsonSerializerOptions Options=new(){IgnoreReadOnlyProperties=true};
+    private static readonly JsonSerializerOptions Options=new()
+    {
+        IgnoreReadOnlyProperties=true,
+        UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow
+    };
     private sealed record Export(int Version,JsonElement[][] Rows,string[] History);
+    public readonly record struct ReceiveResult(bool ConfirmationSent);
     private static string Hash(JsonElement[][] tables)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(tables,Options)));
     private static JsonElement[][] Read(SQLiteConnection db)=>Tables.Select(type=>{
         var map=db.GetMapping(type);
@@ -30,31 +36,98 @@ public static class PhoneSync
     }).ToArray();
 
     private static void Remember(SQLiteConnection db,IEnumerable<string> states)=>
-        db.InsertOrReplace(new SystemSetting{Key=HistoryKey,Value=JsonSerializer.Serialize(states.Distinct().TakeLast(256))});
+        db.InsertOrReplace(new SystemSetting{Key=HistoryKey,Value=JsonSerializer.Serialize(states.Distinct(StringComparer.Ordinal).TakeLast(256))});
 
-    private static async Task<byte[]> Pack(SQLiteAsyncConnection db)
+    private static bool IsState(string? value)=>value is {Length:64} && value.All(ch=>ch is >= '0' and <= '9' or >= 'A' and <= 'F');
+
+    private static string[] History(SQLiteConnection db)
+    {
+        try
+        {
+            var values=JsonSerializer.Deserialize<string[]>(db.Find<SystemSetting>(HistoryKey)?.Value??"[]");
+            if(values is null || values.Length>256 || values.Any(value=>!IsState(value)))throw new JsonException();
+            return values;
+        }
+        catch(JsonException ex){throw new InvalidDataException("سجل المزامنة غير صالح. بقيت البيانات المالية محفوظة.",ex);}
+    }
+
+    internal static async Task<byte[]> ExportSnapshotAsync(MobileDb store,CancellationToken token=default,AppSession? session=null)
     {
         byte[] data=[];
-        await db.RunInTransactionAsync(c=>{
+        await store.ReadSnapshotAsync(c=>{
+            token.ThrowIfCancellationRequested();
+            session?.RequireAdministrator(c);
             Integrity.Financial(c);
             var rows=Read(c);
-            var history=JsonSerializer.Deserialize<string[]>(c.Find<SystemSetting>(HistoryKey)?.Value??"[]")!;
+            var history=History(c);
             var current=Hash(rows);
-            Remember(c,history.Append(current));
             data=JsonSerializer.SerializeToUtf8Bytes(new Export(Integrity.Version,rows,history),Options);
+            if(data.Length>MaxBytes)throw new InvalidOperationException("تجاوزت البيانات حد المزامنة المحلية 64 ميغابايت.");
+            token.ThrowIfCancellationRequested();
+            Remember(c,history.Append(current));
         });
-        if(data.Length>MaxBytes)throw new InvalidOperationException("تجاوزت البيانات حد المزامنة المحلية 64 ميغابايت.");
         return data;
     }
 
-    private static void Import(SQLiteConnection c,Export incoming,AppUser owner)
+    // Check the complete wire contract before touching a row. In particular, a
+    // missing CreatedAt must not silently become DateTime.Now during deserialization.
+    private static object[][] Validate(SQLiteConnection c,Export incoming)
     {
-        if(incoming.Version!=Integrity.Version || incoming.Rows.Length!=Tables.Length)
+        if(incoming.Version!=Integrity.Version || incoming.Rows is null || incoming.Rows.Length!=Tables.Length)
             throw new InvalidDataException("استخدم الإصدار نفسه على الهاتفين.");
+        if(incoming.History is null || incoming.History.Length>256 || incoming.History.Any(value=>!IsState(value)))
+            throw new InvalidDataException("سجل المزامنة الوارد غير صالح.");
+        var records=new object[Tables.Length][];
+        for(var n=0;n<Tables.Length;n++)
+        {
+            var type=Tables[n];
+            var map=c.GetMapping(type);
+            var columns=map.Columns.Select(column=>column.PropertyName).ToHashSet(StringComparer.Ordinal);
+            var rows=incoming.Rows[n]??throw new InvalidDataException("جدول مفقود من المزامنة.");
+            var keys=new HashSet<string>(StringComparer.Ordinal);
+            records[n]=new object[rows.Length];
+            for(var r=0;r<rows.Length;r++)
+            {
+                var row=rows[r];
+                if(row.ValueKind!=JsonValueKind.Object)throw new InvalidDataException("سجل مزامنة غير صالح.");
+                var properties=row.EnumerateObject().Select(property=>property.Name).ToArray();
+                if(properties.Length!=columns.Count || !columns.SetEquals(properties))
+                    throw new InvalidDataException("حقول سجل المزامنة غير مكتملة أو مكررة.");
+                var item=row.Deserialize(type,Options)??throw new InvalidDataException("سجل مزامنة فارغ.");
+                var id=map.PK!.GetValue(item);
+                if(id is long number && number<=0 || id is string text && (string.IsNullOrWhiteSpace(text)||text.Length>128) || id is null)
+                    throw new InvalidDataException("معرّف سجل المزامنة غير صالح.");
+                if(!keys.Add(row.GetProperty(map.PK.PropertyName).ToString()))
+                    throw new InvalidDataException("تحتوي المزامنة معرّفات سجلات مكررة.");
+                records[n][r]=item;
+            }
+        }
+        return records;
+    }
+
+    internal static void ImportSnapshot(SQLiteConnection c,byte[] data,AppUser owner)
+    {
+        if(data.Length is <1 or >MaxBytes)throw new InvalidDataException("حجم المزامنة غير صالح.");
+        try
+        {
+            var incoming=JsonSerializer.Deserialize<Export>(data,Options)??throw new InvalidDataException("رسالة مزامنة فارغة.");
+            var records=Validate(c,incoming);
+            Import(c,incoming,records,owner);
+        }
+        catch(JsonException ex){throw new InvalidDataException("تعذر قراءة بيانات المزامنة؛ لم يتم تعديل السجلات.",ex);}
+    }
+
+    private static void Import(SQLiteConnection c,Export incoming,object[][] records,AppUser owner)
+    {
         var local=Read(c);
         var current=Hash(local);
         var next=Hash(incoming.Rows);
-        if(current==next)return;
+        var history=History(c);
+        if(current==next)
+        {
+            Remember(c,history.Concat(incoming.History).Append(next));
+            return;
+        }
         var empty=local.Where((_,i)=>i is not (3 or 4 or 5)).All(table=>table.Length==0);
         if(!empty && !incoming.History.Contains(current))
             throw new InvalidDataException("تعارض بين الهاتفين. احتفظنا بالسجلات المحلية كاملة. أرسل من الهاتف الأحدث فقط إذا لم يتغير الآخر.");
@@ -67,9 +140,10 @@ public static class PhoneSync
             var update="UPDATE ["+map.TableName+"] SET "+string.Join(",",map.Columns.Select(col=>$"[{col.Name}]=?"))+$" WHERE [{pk.Name}]=?";
             var insert="INSERT INTO ["+map.TableName+"] ("+string.Join(",",map.Columns.Select(col=>$"[{col.Name}]"))+
                 ") VALUES ("+string.Join(",",map.Columns.Select(_=>"?"))+")";
-            foreach(var row in incoming.Rows[n])
+            for(var r=0;r<incoming.Rows[n].Length;r++)
             {
-                var item=row.Deserialize(type,Options)??throw new InvalidDataException();
+                var row=incoming.Rows[n][r];
+                var item=records[n][r];
                 var id=pk.GetValue(item);
                 var exists=prior.Remove(row.GetProperty(pk.PropertyName).ToString(),out var before);
                 if(exists && before.GetRawText()==row.GetRawText())continue;
@@ -84,18 +158,29 @@ public static class PhoneSync
         }
         Integrity.Financial(c);
         if(Hash(Read(c))!=next)throw new InvalidDataException("تعذر مطابقة البيانات بعد النقل.");
-        Remember(c,incoming.History.Append(next));
+        Remember(c,history.Concat(incoming.History).Append(next));
         c.Insert(new AuditLog{UserId=owner.Id,UserName=owner.FullName,Action="استلام مزامنة مشفّرة",EntityName="PhoneSync",EntityId=next});
     }
 
     public static string NewCode()=>Convert.ToHexString(RandomNumberGenerator.GetBytes(12));
 
+    private static byte[] PairingSecret(string code)
+    {
+        if(string.IsNullOrWhiteSpace(code)||code.Length>64)throw new InvalidDataException("أدخل رمز الربط الظاهر على الهاتف المرسل.");
+        try
+        {
+            var secret=Convert.FromHexString(code.Replace(" ","").Replace("-",""));
+            if(secret.Length==12)return secret;
+            CryptographicOperations.ZeroMemory(secret);
+        }
+        catch(FormatException){ }
+        throw new InvalidDataException("رمز الربط يتكون من 24 حرفًا ورقمًا. تحقق منه وأعد المحاولة.");
+    }
+
     // Both devices contribute a fresh challenge. Direction-specific keys prevent
     // replaying a receipt as a request. No data is sent before proof of the pairing code.
-    private static async Task<byte[]> Handshake(NetworkStream stream,string code,bool sender,CancellationToken token)
+    private static async Task<byte[]> Handshake(NetworkStream stream,byte[] secret,bool sender,CancellationToken token)
     {
-        var secret=Convert.FromHexString(code.Replace(" ","").Replace("-",""));
-        if(secret.Length!=12)throw new InvalidDataException("تحقق من رمز الربط.");
         var challenge=RandomNumberGenerator.GetBytes(32);
         await stream.WriteAsync(challenge,token);
         byte[] peer=new byte[32];
@@ -131,34 +216,73 @@ public static class PhoneSync
     public static async Task SendAsync(MobileDb store,AppSession session,IPAddress address,string code,CancellationToken token)
     {
         if(!session.IsAdmin)throw new UnauthorizedAccessException();
-        using var listener=new TcpListener(address,Port);
-        listener.Start(1);
-        using var phone=await listener.AcceptTcpClientAsync(token);
-        using var stream=phone.GetStream();
-        var key=await Handshake(stream,code,true,token);
-        await Frame(stream,key,1,null,token);
-        if(!session.IsAdmin)throw new UnauthorizedAccessException();
-        var data=await Pack(await store.GetAsync());
-        await Frame(stream,key,2,data,token);
-        if((await Frame(stream,key,3,null,token))[0]!=1)throw new InvalidDataException("لم يعتمد الهاتف الآخر البيانات.");
+        var secret=PairingSecret(code);
+        byte[]? key=null;
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromMinutes(3));
+        token=timeout.Token;
+        try
+        {
+            using var listener=new TcpListener(address,Port);
+            listener.Start(1);
+            using var phone=await listener.AcceptTcpClientAsync(token);
+            using var stream=phone.GetStream();
+            key=await Handshake(stream,secret,true,token);
+            if((await Frame(stream,key,1,null,token))[0]!=1)
+                throw new InvalidDataException("لم يؤكد الهاتف الآخر الاستعداد للاستلام.");
+            if(!session.IsAdmin)throw new UnauthorizedAccessException();
+            var data=await ExportSnapshotAsync(store,token,session);
+            if(!session.IsAdmin)throw new UnauthorizedAccessException();
+            await Frame(stream,key,2,data,token);
+            if((await Frame(stream,key,3,null,token))[0]!=1)throw new InvalidDataException("لم يعتمد الهاتف الآخر البيانات.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret);
+            if(key is not null)CryptographicOperations.ZeroMemory(key);
+        }
     }
 
-    public static async Task ReceiveAsync(MobileDb store,AppSession session,IPAddress address,string code,CancellationToken token)
+    public static async Task<ReceiveResult> ReceiveAsync(MobileDb store,AppSession session,IPAddress address,string code,CancellationToken token)
     {
         if(!session.IsAdmin)throw new UnauthorizedAccessException();
-        using var phone=new TcpClient();
-        await phone.ConnectAsync(address,Port,token);
-        using var stream=phone.GetStream();
-        var key=await Handshake(stream,code,false,token);
-        await Frame(stream,key,1,[1],token);
-        var data=await Frame(stream,key,2,null,token);
-        var incoming=JsonSerializer.Deserialize<Export>(data,Options)??throw new InvalidDataException();
-        token.ThrowIfCancellationRequested();
-        await store.ApplySyncAsync(c=>{
+        var secret=PairingSecret(code);
+        byte[]? key=null;
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromMinutes(3));
+        token=timeout.Token;
+        try
+        {
+            using var phone=new TcpClient();
+            await phone.ConnectAsync(address,Port,token);
+            using var stream=phone.GetStream();
+            key=await Handshake(stream,secret,false,token);
+            await Frame(stream,key,1,[1],token);
+            var data=await Frame(stream,key,2,null,token);
             token.ThrowIfCancellationRequested();
-            if(!session.IsAdmin)throw new UnauthorizedAccessException();
-            Import(c,incoming,session.CurrentUser!);
-        });
-        await Frame(stream,key,3,[1],token);
+            await store.ApplySyncAsync(c=>{
+                token.ThrowIfCancellationRequested();
+                session.RequireAdministrator(c);
+                ImportSnapshot(c,data,session.CurrentUser!);
+                token.ThrowIfCancellationRequested();
+            });
+            // The transaction is committed now. A lost acknowledgement must not be
+            // described on the receiving phone as a failed or cancelled import.
+            try
+            {
+                using var confirmation=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await Frame(stream,key,3,[1],confirmation.Token);
+                return new(true);
+            }
+            catch(Exception ex) when(ex is IOException or SocketException or OperationCanceledException)
+            {
+                return new(false);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret);
+            if(key is not null)CryptographicOperations.ZeroMemory(key);
+        }
     }
 }

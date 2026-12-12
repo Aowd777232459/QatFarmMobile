@@ -26,14 +26,28 @@ public sealed class Appearance
         ["Zakat"]="الزكاة المعلقة"
     };
     public event Action? Changed;
-    public string Title(string key)=>Preferences.Default.Get("title."+key,Pages[key]);
-    public string Font=>Preferences.Default.Get("awad.font","sans");
-    public string Size=>Preferences.Default.Get("awad.size","auto");
-    public string Scheme=>Preferences.Default.Get("awad.scheme","ivory");
-    public string Accent=>Preferences.Default.Get("awad.accent","gold");
+    private static readonly string[] Fonts=["sans","kufi","naskh","system"],Sizes=["auto","small","medium","large"],
+        Schemes=["ivory","dark","auto"],Accents=["gold","copper","mint"];
+    private static string Choice(string name,string fallback,string[] allowed)
+    {
+        var value=Preferences.Default.Get(name,fallback);
+        return allowed.Contains(value)?value:fallback;
+    }
+    public string Title(string key)
+    {
+        var fallback=Pages.GetValueOrDefault(key,"عواد سوفت");
+        var title=Preferences.Default.Get("title."+key,fallback);
+        return string.IsNullOrWhiteSpace(title)?fallback:title;
+    }
+    public string Font=>Choice("awad.font","sans",Fonts);
+    public string Size=>Choice("awad.size","auto",Sizes);
+    public string Scheme=>Choice("awad.scheme","ivory",Schemes);
+    public string Accent=>Choice("awad.accent","gold",Accents);
 
     public void Apply(string font,string size,string scheme,string accent)
     {
+        if(!Fonts.Contains(font)||!Sizes.Contains(size)||!Schemes.Contains(scheme)||!Accents.Contains(accent))
+            throw new ArgumentException("خيار مظهر غير صالح.");
         Preferences.Default.Set("awad.font",font);
         Preferences.Default.Set("awad.size",size);
         Preferences.Default.Set("awad.scheme",scheme);
@@ -42,7 +56,11 @@ public sealed class Appearance
     }
     public void Rename(string page,string title)
     {
-        Preferences.Default.Set("title."+page,string.IsNullOrWhiteSpace(title)?Pages[page]:title.Trim());
+        if(!Pages.ContainsKey(page))throw new ArgumentException("صفحة غير معروفة.");
+        title=string.IsNullOrWhiteSpace(title)?Pages[page]:title.Trim();
+        var elements=new System.Globalization.StringInfo(title);
+        if(elements.LengthInTextElements>50)title=elements.SubstringByTextElements(0,50);
+        Preferences.Default.Set("title."+page,title);
         Changed?.Invoke();
     }
     public void Reset()

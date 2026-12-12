@@ -27,7 +27,7 @@ else
     protected override async Task OnInitializedAsync(){if(Session.IsAdmin)await Refresh();}
     private async Task Refresh(){
         if(!Session.IsAdmin)return;
-        try{pending=await QatFarm.Mobile.Services.LocalArchive.PendingAsync(await Database.GetAsync());}
+        try{await Database.MaintainAsync(async db=>{pending=await QatFarm.Mobile.Services.LocalArchive.PendingAsync(db);});}
         catch(Exception ex){message=ex.Message;}
     }
     private async Task Toggle(ChangeEventArgs e){
@@ -39,7 +39,7 @@ else
     private async Task Flush(){
         if(!Session.IsAdmin||busy||!QatFarm.Mobile.Services.LocalArchive.Enabled)return;
         busy=true;message="";
-        try{await QatFarm.Mobile.Services.LocalArchive.FlushAsync(await Database.GetAsync());message="تم حفظ دفعة من الأرشيف. يستمر تصدير الباقي أثناء تشغيل التطبيق.";}
+        try{await Database.MaintainAsync(db=>QatFarm.Mobile.Services.LocalArchive.FlushAsync(db));message="تم حفظ دفعة من الأرشيف. يستمر تصدير الباقي أثناء تشغيل التطبيق.";}
         catch(Exception ex){message=ex.Message;}
         finally{busy=false;await Refresh();}
     }

@@ -16,14 +16,32 @@ public sealed class FarmPartnerMovement
     public string FundingSource { get; set; }="";
     public string FundingAccount { get; set; }="";
     public long UserId { get; set; }
+    public (decimal Total, decimal PartnerFunding, decimal OwnerFunding, decimal PartnerCapital)
+        CapitalAllocation(FarmSettlementPolicy policy)
+    {
+        if (Amount<0 || PartnerFunded<0 || PartnerFunded>Amount || policy.OwnerPercent<0 || policy.OwnerPercent>100)
+            throw new InvalidOperationException("تمويل التحسين أو نسبة الملكية غير صالحين.");
+        // Legacy records may have sub-cent values. Normalize the inputs once,
+        // then derive complementary shares from that same total; rounding each
+        // difference independently can otherwise create a cent in account 203.
+        var total=FarmSettlement.Money(Amount);
+        var funded=FarmSettlement.Money(PartnerFunded);
+        var partnerCapital=total-FarmSettlement.Money(total*policy.OwnerPercent/100m);
+        return (total,funded,total-funded,partnerCapital);
+    }
     public decimal Effect(FarmSettlementPolicy p) => Kind switch
     {
-        "capital" => PartnerFunded-(Amount-FarmSettlement.Money(Amount*p.OwnerPercent/100)),
+        "capital" => CapitalEffect(p),
         "repayment" => Amount,
         "opening-credit" => Amount,
         "opening-debt" or "advance" or "obligation" or "payout" => -Amount,
         _ => throw new InvalidOperationException("نوع حركة غير معروف")
     };
+    private decimal CapitalEffect(FarmSettlementPolicy p)
+    {
+        var allocation=CapitalAllocation(p);
+        return allocation.PartnerFunding-allocation.PartnerCapital;
+    }
     public string Label => Kind switch
     {
         "capital"=>"تحسين رأسمالي",

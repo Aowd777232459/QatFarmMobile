@@ -1,6 +1,7 @@
 @page "/accounting"
 @inject QatFarm.Mobile.Data.MobileDb Database
 @inject AppSession Session
+@inject QatFarmService Service
 
 <div class="pro-accounting" dir="rtl">
 <header class="pro-hero"><small>إدارة المزارع · النظام المالي</small><h1>@Theme.Title("Accounting")</h1><p>مركز التقارير المالية والقيود وكشوف الحسابات</p></header>
@@ -131,8 +132,7 @@ else
         try
         {
             from=start.Date; until=end.Date;
-            var db=await Database.GetAsync();
-            await db.RunInTransactionAsync(c=>
+            await Database.ReadSnapshotAsync(c=>
             {
                 var journal=GeneralJournal.Read(c,from,until);
                 balances=journal.Balances;
@@ -149,7 +149,7 @@ else
     {
         if(!Session.CanRecordPayments||loading||!loaded)return;
         loading=true;
-        try{await Pdf.SharePdfAsync(Pdf.Journal(from,until,balances,period,selected),"ميزان المراجعة والأستاذ");}
+        try{await Pdf.SharePdfAsync(await Pdf.JournalAsync(from,until,balances,period,selected),"ميزان المراجعة والأستاذ");}
         catch(Exception ex){error=ex.Message;}
         finally{loading=false;}
     }
@@ -166,12 +166,11 @@ else
             var id=Guid.NewGuid().ToString("N");
             var voucher=new LedgerVoucher { Id=id, Day=day.Date.Ticks, Debit=debit, Credit=credit,
                 Cents=(long)(amount*100), Memo=memo.Trim(), UserId=Session.CurrentUser!.Id };
-            var db=await Database.GetAsync();
-            await db.CreateTableAsync<LedgerVoucher>();
-            await db.InsertAsync(voucher);
+            await Service.SaveVoucherAsync(voucher);
             amountText=""; memo=""; notice="تم ترحيل السند رقم "+id;
             await Load();
         }
+        catch(InvalidOperationException ex){error=ex.Message;}
         catch(Exception){error="تعذر ترحيل السند. تحقق من حالة قاعدة البيانات قبل إعادة المحاولة.";}
         finally{saving=false;}
     }

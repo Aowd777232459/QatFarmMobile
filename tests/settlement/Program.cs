@@ -64,6 +64,34 @@ Eq(microEntries[0].Balance,-.01m,"historic fractional advance rounded per postin
 Eq(microEntries[1].Balance,0,"historic fractional refund offsets with symmetric cents");
 Eq(microPostings[0].Cents,1,"round before posting");
 
+// Legacy capital records can have fractions smaller than a cent. Independently
+// reconcile the total asset, each funding source and partner control account.
+// The old implementation rounded each difference and could add or lose a cent.
+var capitalScenarios=0;
+foreach(var ownership in new[]{0m,1m,33.33m,50m,66.67m,99m,100m})
+for(var thousandths=1;thousandths<=25;thousandths++)
+for(var fundedThousandths=0;fundedThousandths<=thousandths;fundedThousandths++)
+{
+    var capitalPolicy=new FarmSettlementPolicy{FarmId=1,StartDate=start,OwnerPercent=ownership};
+    var capital=new FarmPartnerMovement{Id=1,FarmId=1,Day=start,Kind="capital",Amount=thousandths/1000m,PartnerFunded=fundedThousandths/1000m};
+    var statement=PartnerSettlement.Calculate([],new[]{capital},capitalPolicy);
+    var journal=PartnerLedger.Build(statement,capitalPolicy);
+    long netCredit(string code)=>journal.Sum(x=>(x.Credit==code?x.Cents:0)-(x.Debit==code?x.Cents:0));
+    var total=FarmSettlement.Money(capital.Amount);
+    var partnerFunding=FarmSettlement.Money(capital.PartnerFunded);
+    var partnerCapital=total-FarmSettlement.Money(total*ownership/100m);
+    Eq(netCredit("203"),statement.Single().Balance*100m,"fractional capital reconciles to partner statement");
+    Eq(-netCredit("120"),total*100m,"capital asset equals rounded total");
+    Eq(netCredit("301"),(total-partnerFunding)*100m,"owner funds residual of the same total");
+    Eq(netCredit("304"),partnerCapital*100m,"partner capital derived from rounded total");
+    Eq(Ledger.Accounts.Keys.Sum(netCredit),0,"capital trial balance");
+    capitalScenarios++;
+}
+Console.WriteLine($"PASS {capitalScenarios} fractional capital, ownership and funding scenarios.");
+if(!FarmSettlement.IntegerWords(long.MinValue).StartsWith("سالب ",StringComparison.Ordinal) ||
+   FarmSettlement.Words(1_000_000_000_000_000m).Any(char.IsDigit))
+    throw new Exception("Amounts must remain in Arabic words at the full supported range.");
+
 // Different fractional partnerships, loss positions and same-day sales. Supply
 // records out of order and independently check running balances in integer cents.
 var rng = new Random(310);

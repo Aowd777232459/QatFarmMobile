@@ -6,15 +6,27 @@ public static class PdfLines
 {
     public static string Fit(string text, Func<string,float> measure, float width)
     {
+        if(width<0 || !float.IsFinite(width))throw new ArgumentOutOfRangeException(nameof(width));
         if(measure(text)<=width)return text;
-        return Wrap(text,measure,width-measure("…")).FirstOrDefault()+"…";
+        if(measure("…")>width)return "";
+        var prefix="";
+        var elements=StringInfo.GetTextElementEnumerator(text);
+        while(elements.MoveNext())
+        {
+            var next=prefix+elements.GetTextElement();
+            if(measure(next+"…")>width)break;
+            prefix=next;
+        }
+        return prefix.TrimEnd()+"…";
     }
 
     // Measure glyphs and split long references only between Unicode text elements.
     public static IEnumerable<string> Wrap(string text, Func<string,float> measure, float width)
     {
+        if(width<=0 || !float.IsFinite(width))throw new ArgumentOutOfRangeException(nameof(width));
         foreach(var paragraph in text.Split('\n'))
         {
+            if(string.IsNullOrWhiteSpace(paragraph)){yield return "";continue;}
             var line="";
             foreach(var word in paragraph.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries))
             {

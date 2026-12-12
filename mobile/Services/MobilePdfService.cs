@@ -21,14 +21,17 @@ public sealed class MobilePdfService
     public async Task<string> CreateInvoicePdfAsync(long invoiceId)
     {
 #if ANDROID
-        var details = await _service.GetInvoiceDetailsAsync(invoiceId);
-        var path = Path.Combine(FileSystem.CacheDirectory, $"Invoice-{invoiceId}-{Guid.NewGuid():N}.pdf");
-        using var document = new AndroidPdfDocument();
-        var writer = new PdfWriter(document, "فاتورة بيع", details.Farm.Name);
-        WriteInvoiceDetails(writer, details);
-        WritePayments(writer, details.Invoice, await _service.InvoiceReceiptsAsync(details.Invoice.Id));
-        writer.Finish(path);
-        return path;
+        var details = await _service.GetInvoiceReportDataAsync(invoiceId);
+        return await Task.Run(() =>
+        {
+            var path = Path.Combine(FileSystem.CacheDirectory, $"Invoice-{invoiceId}-{Guid.NewGuid():N}.pdf");
+            using var document = new AndroidPdfDocument();
+            var writer = new PdfWriter(document, "فاتورة بيع", details.Farm.Name);
+            WriteInvoiceDetails(writer, details);
+            WritePayments(writer, details.Invoice, details.Receipts);
+            writer.Finish(path);
+            return path;
+        });
 #else
         throw new PlatformNotSupportedException();
 #endif
@@ -37,36 +40,42 @@ public sealed class MobilePdfService
     public async Task<string> CreateAnnualInvoicesPdfAsync(long farmId, int year)
     {
 #if ANDROID
-        var summary = await _service.GetAnnualFinanceSummaryAsync(farmId, year);
-        var rows = await _service.GetInvoicesAsync(farmId, year);
-        var path = Path.Combine(FileSystem.CacheDirectory, $"Invoices-{farmId}-{year}-{Guid.NewGuid():N}.pdf");
-        using var document = new AndroidPdfDocument();
-        var writer = new PdfWriter(document, $"تقرير الفواتير {year}", summary.FarmName);
-        writer.Title($"تقرير الفواتير السنوي — {summary.FarmName} — {year}");
-        writer.Section("الملخص السنوي");
-        writer.NumberValue("عدد الفواتير", rows.Count(x => x.Invoice.Status == InvoiceStatus.Posted), true);
-        writer.NumberValue("إجمالي المبيعات", summary.GrossSales);
-        writer.NumberValue("المحصّل حتى الآن من فواتير السنة", summary.CollectedSales);
-        writer.NumberValue("المقبوض خلال السنة حسب تاريخ التحصيل",summary.CollectedDuringYear);
-        if(summary.CollectionIssues.Count>0)writer.Paragraph("تحتاج المقبوضات إلى مطابقة فواتير "+string.Join("، ",summary.CollectionIssues));
-        writer.NumberValue("مصروفات الفواتير", summary.InvoiceExpenses);
-        writer.NumberValue("الزكاة", summary.Zakat);
-        writer.NumberValue("الربح المحاسبي", summary.AccountingProfit);
-        foreach (var row in rows.OrderBy(x => x.Invoice.InvoiceDate))
+        var data = await _service.GetAnnualReportDataAsync(farmId, year);
+        var summary = data.Summary;
+        var rows = data.Invoices;
+        return await Task.Run(() =>
         {
-            var details = await _service.GetInvoiceDetailsAsync(row.Invoice.Id);
-            writer.PageBreak("فاتورة بيع", details.Farm.Name);
-            WriteInvoiceDetails(writer, details);
-        WritePayments(writer, details.Invoice, await _service.InvoiceReceiptsAsync(details.Invoice.Id));
-        }
-        writer.Finish(path);
-        return path;
+            var path = Path.Combine(FileSystem.CacheDirectory, $"Invoices-{farmId}-{year}-{Guid.NewGuid():N}.pdf");
+            using var document = new AndroidPdfDocument();
+            var writer = new PdfWriter(document, $"تقرير الفواتير {year}", summary.FarmName);
+            writer.Title($"تقرير الفواتير السنوي — {summary.FarmName} — {year}");
+            writer.Section("الملخص السنوي");
+            writer.NumberValue("عدد الفواتير", rows.Count(x => x.Invoice.Status == InvoiceStatus.Posted), true);
+            writer.NumberValue("إجمالي المبيعات", summary.GrossSales);
+            writer.NumberValue("المحصّل حتى الآن من فواتير السنة", summary.CollectedSales);
+            writer.NumberValue("المقبوض خلال السنة حسب تاريخ التحصيل",summary.CollectedDuringYear);
+            if(summary.CollectionIssues.Count>0)writer.Paragraph("تحتاج المقبوضات إلى مطابقة فواتير "+string.Join("، ",summary.CollectionIssues));
+            writer.NumberValue("مصروفات الفواتير", summary.InvoiceExpenses);
+            writer.NumberValue("الزكاة", summary.Zakat);
+            writer.NumberValue("الربح المحاسبي", summary.AccountingProfit);
+            foreach (var details in rows.OrderBy(x => x.Invoice.InvoiceDate).ThenBy(x=>x.Invoice.Id))
+            {
+                writer.PageBreak("فاتورة بيع", details.Farm.Name);
+                WriteInvoiceDetails(writer, details);
+                WritePayments(writer, details.Invoice, details.Receipts);
+            }
+            writer.Finish(path);
+            return path;
+        });
 #else
         throw new PlatformNotSupportedException();
 #endif
     }
 
 #if ANDROID
+    private static string Numeric(decimal value,bool count=false) =>
+        decimal.Round(value,2,MidpointRounding.AwayFromZero).ToString(count?"N0":"N2",System.Globalization.CultureInfo.InvariantCulture);
+
     private static void WritePayments(PdfWriter writer, SalesInvoice invoice, List<CustomerPayment> payments)
     {
         writer.Section("تفاصيل التحصيل");
@@ -81,6 +90,9 @@ public sealed class MobilePdfService
         writer.Space(12);
         writer.Paragraph("توقيع البائع ........................................       توقيع المستلم ........................................");
     }
+
+    public Task<string> JournalAsync(DateTime from, DateTime until, List<Balance> balances,List<Posting> period,string account) =>
+        Task.Run(()=>Journal(from,until,balances,period,account));
 
     public string Journal(DateTime from, DateTime until, List<Balance> balances,List<Posting> period,string account)
     {
@@ -117,9 +129,7 @@ public sealed class MobilePdfService
         return file;
     }
 
-    private static void WriteInvoiceDetails(PdfWriter writer,
-        (SalesInvoice Invoice, Farm Farm, Customer? Customer, List<SalesInvoiceItem> Items,
-         List<InvoiceExpense> Expenses, Dictionary<long,string> QatTypes, Dictionary<long,string> ExpenseTypes) details)
+    private static void WriteInvoiceDetails(PdfWriter writer, InvoiceReportData details)
     {
         writer.Title($"فاتورة بيع رقم {details.Invoice.InvoiceNumber}");
         writer.KeyValue("المزرعة", details.Farm.Name);
@@ -138,7 +148,7 @@ public sealed class MobilePdfService
         foreach (var item in details.Items)
         {
             var itemName=details.QatTypes.GetValueOrDefault(item.QatTypeId, "غير معروف");
-            writer.TableRow(itemName, item.Quantity.ToString("N0"), item.UnitPrice.ToString("N2"), item.TotalPrice.ToString("N2"));
+            writer.TableRow(itemName, Numeric(item.Quantity,true), Numeric(item.UnitPrice), Numeric(item.TotalPrice));
             writer.Paragraph("الصنف: "+itemName);
             writer.Paragraph("الكمية: "+ArabicNumbers.Count(item.Quantity));
             writer.Paragraph("سعر الوحدة: "+ArabicNumbers.Money(item.UnitPrice));
@@ -154,7 +164,7 @@ public sealed class MobilePdfService
             foreach (var expense in details.Expenses)
             {
                 var expenseName=details.ExpenseTypes.GetValueOrDefault(expense.ExpenseTypeId, "غير معروف");
-                writer.TableRow(expenseName, expense.Amount.ToString("N2"), expense.Notes ?? "-", "");
+                writer.TableRow(expenseName, Numeric(expense.Amount), expense.Notes ?? "-", "");
                 writer.Paragraph("المصروف: "+expenseName+" — "+ArabicNumbers.Money(expense.Amount));
                 if(!string.IsNullOrWhiteSpace(expense.Notes)) writer.Paragraph("البيان: "+expense.Notes);
             }
@@ -185,44 +195,49 @@ public sealed class MobilePdfService
     public async Task<string> CreateAnnualCultivationPdfAsync(long farmId, int year)
     {
 #if ANDROID
-        var summary = await _service.GetAnnualFinanceSummaryAsync(farmId, year);
-        var rows = await _service.GetCultivationExpensesAsync(farmId, year);
-        var payments = await _service.GetCultivationDebtPaymentsAsync(rows.Select(x => x.Expense.Id));
+        var data = await _service.GetAnnualReportDataAsync(farmId, year);
+        var summary = data.Summary;
+        var rows = data.CultivationRows;
+        var payments = data.DebtPayments;
         var paymentsByExpense = payments.GroupBy(x => x.CultivationExpenseId)
             .ToDictionary(x => x.Key, x => x.OrderBy(p => p.PaymentDate).ToList());
-        var path = Path.Combine(FileSystem.CacheDirectory, $"Cultivation-{farmId}-{year}-{Guid.NewGuid():N}.pdf");
-        using var document = new AndroidPdfDocument();
-        var writer = new PdfWriter(document, $"تقرير خسائر التربية {year}", summary.FarmName);
-        writer.Title($"تقرير خسائر التربية — {summary.FarmName} — {year}");
-        writer.Section("الملخص");
-        writer.NumberValue("إجمالي المبيعات", summary.GrossSales);
-        writer.NumberValue("المحصّل حتى الآن من فواتير السنة", summary.CollectedSales);
-        writer.NumberValue("المقبوض خلال السنة حسب تاريخ التحصيل",summary.CollectedDuringYear);
-        if(summary.CollectionIssues.Count>0)writer.Paragraph("تحتاج المقبوضات إلى مطابقة فواتير "+string.Join("، ",summary.CollectionIssues));
-        writer.NumberValue("خسائر التربية", summary.CultivationExpenses);
-        writer.NumberValue("ديون التربية المتبقية", summary.CultivationDebtOutstanding);
-        writer.NumberValue("الربح المحاسبي", summary.AccountingProfit);
-        writer.NumberValue("الربح الآمن للتوزيع", summary.SafeDistributableProfit);
-        writer.Space(10);
-        writer.Section("تفاصيل الخسائر والديون");
-        writer.TableHeader("النوع / الدائن", "الإجمالي", "المدفوع", "المتبقي");
-        foreach (var row in rows)
+        return await Task.Run(() =>
         {
-            var title = row.ExpenseTypeName +
-                        (string.IsNullOrWhiteSpace(row.CreditorName) ? "" : $" — {row.CreditorName}");
-            writer.TableRow(title, row.Expense.Amount.ToString("N2"),
-                row.Expense.PaidAmount.ToString("N2"), row.Outstanding.ToString("N2"));
-            writer.Paragraph("الإجمالي: "+ArabicNumbers.Money(row.Expense.Amount));
-            writer.Paragraph("المدفوع: "+ArabicNumbers.Money(row.Expense.PaidAmount));
-            writer.Paragraph("المتبقي: "+ArabicNumbers.Money(row.Outstanding));
-            writer.Paragraph($"{row.Expense.ExpenseDate:yyyy/MM/dd} | الاستحقاق: {(row.Expense.DueDate.HasValue ? row.Expense.DueDate.Value.ToString("yyyy/MM/dd") : "-")} | السند: {row.Expense.ReceiptNumber}");
-            if (!string.IsNullOrWhiteSpace(row.Expense.Notes)) writer.Paragraph($"ملاحظة: {row.Expense.Notes}");
-            if (paymentsByExpense.TryGetValue(row.Expense.Id, out var expensePayments))
-                foreach (var payment in expensePayments)
-                    writer.Paragraph($"دفعة {payment.PaymentDate:yyyy/MM/dd}: {ArabicNumbers.Money(payment.Amount)} — {PaymentMethodText(payment.PaymentMethod)} — {payment.ReferenceNumber ?? "بدون مرجع"}");
-        }
-        writer.Finish(path);
-        return path;
+            var path = Path.Combine(FileSystem.CacheDirectory, $"Cultivation-{farmId}-{year}-{Guid.NewGuid():N}.pdf");
+            using var document = new AndroidPdfDocument();
+            var writer = new PdfWriter(document, $"تقرير خسائر التربية {year}", summary.FarmName);
+            writer.Title($"تقرير خسائر التربية — {summary.FarmName} — {year}");
+            writer.Section("الملخص");
+            writer.NumberValue("إجمالي المبيعات", summary.GrossSales);
+            writer.NumberValue("المحصّل حتى الآن من فواتير السنة", summary.CollectedSales);
+            writer.NumberValue("المقبوض خلال السنة حسب تاريخ التحصيل",summary.CollectedDuringYear);
+            if(summary.CollectionIssues.Count>0)writer.Paragraph("تحتاج المقبوضات إلى مطابقة فواتير "+string.Join("، ",summary.CollectionIssues));
+            writer.NumberValue("خسائر التربية", summary.CultivationExpenses);
+            writer.NumberValue("ديون التربية المتبقية", summary.CultivationDebtOutstanding);
+            writer.NumberValue("الربح المحاسبي", summary.AccountingProfit);
+            writer.NumberValue("تقدير الربح المتاح للتوزيع", summary.SafeDistributableProfit);
+            writer.Paragraph("التقدير حتى نهاية السنة، بعد استرداد الخسائر والالتزامات والدفعات المسجلة؛ أرصدة الصندوق والبنك مشتركة بين المزارع.");
+            writer.Space(10);
+            writer.Section("تفاصيل الخسائر والديون");
+            writer.TableHeader("النوع / الدائن", "الإجمالي", "المدفوع", "المتبقي");
+            foreach (var row in rows)
+            {
+                var title = row.ExpenseTypeName +
+                            (string.IsNullOrWhiteSpace(row.CreditorName) ? "" : $" — {row.CreditorName}");
+                writer.TableRow(title, Numeric(row.Expense.Amount),
+                    Numeric(row.Expense.PaidAmount), Numeric(row.Outstanding));
+                writer.Paragraph("الإجمالي: "+ArabicNumbers.Money(row.Expense.Amount));
+                writer.Paragraph("المدفوع: "+ArabicNumbers.Money(row.Expense.PaidAmount));
+                writer.Paragraph("المتبقي: "+ArabicNumbers.Money(row.Outstanding));
+                writer.Paragraph($"{row.Expense.ExpenseDate:yyyy/MM/dd} | الاستحقاق: {(row.Expense.DueDate.HasValue ? row.Expense.DueDate.Value.ToString("yyyy/MM/dd") : "-")} | السند: {row.Expense.ReceiptNumber}");
+                if (!string.IsNullOrWhiteSpace(row.Expense.Notes)) writer.Paragraph($"ملاحظة: {row.Expense.Notes}");
+                if (paymentsByExpense.TryGetValue(row.Expense.Id, out var expensePayments))
+                    foreach (var payment in expensePayments)
+                        writer.Paragraph($"دفعة {payment.PaymentDate:yyyy/MM/dd}: {ArabicNumbers.Money(payment.Amount)} — {PaymentMethodText(payment.PaymentMethod)} — {payment.ReferenceNumber ?? "بدون مرجع"}");
+            }
+            writer.Finish(path);
+            return path;
+        });
 #else
         throw new PlatformNotSupportedException();
 #endif
@@ -252,6 +267,8 @@ public sealed class MobilePdfService
     private sealed class PdfWriter
     {
         private readonly AndroidPdfDocument _document;
+        private readonly AndroidTypeface _normalFont=PdfArabicText.Font(false);
+        private readonly AndroidTypeface _boldFont=PdfArabicText.Font(true);
         private string _header;
         private string _subHeader;
         private AndroidPdfDocument.Page? _page;
@@ -259,6 +276,7 @@ public sealed class MobilePdfService
         private readonly AndroidPaint _paint = new(AndroidPaintFlags.AntiAlias);
         private int _pageNumber;
         private float _y;
+        private string[]? _tableHead;
 
         private const int Width = 595;
         private const int Height = 842;
@@ -283,136 +301,153 @@ public sealed class MobilePdfService
             _canvas = _page.Canvas!;
             _canvas.DrawColor(AndroidColor.White);
 
-            _paint.SetTypeface(AndroidTypeface.Create("sans-serif", AndroidTypefaceStyle.Bold));
+            _paint.SetTypeface(_boldFont);
             _paint.TextAlign = AndroidPaint.Align.Right;
             _paint.Color = AndroidColor.Rgb(35,37,41);
-            _paint.TextSize = 16;
-            _canvas.DrawText(_header, Right, 35, _paint);
+            _paint.TextSize = 15;
+            PdfArabicText.Draw(_canvas!, PdfLines.Fit(_header,t=>_paint.MeasureText(t),350), Right, 37, _paint);
 
-            _paint.SetTypeface(AndroidTypeface.Create("sans-serif", AndroidTypefaceStyle.Normal));
+            _paint.SetTypeface(_normalFont);
             _paint.TextSize = 10;
             _paint.Color = AndroidColor.DarkGray;
-            _canvas.DrawText(PdfLines.Fit(_subHeader,t=>_paint.MeasureText(t),350), Right, 53, _paint);
+            PdfArabicText.Draw(_canvas!, PdfLines.Fit(_subHeader,t=>_paint.MeasureText(t),350), Right, 63, _paint);
             _paint.TextAlign = AndroidPaint.Align.Left;
-            _canvas.DrawText($"صفحة {_pageNumber}", Left, 35, _paint);
-            _canvas.DrawText("عواد سوفت — Awad Soft", Left, 53, _paint);
+            PdfArabicText.Draw(_canvas!, "عواد سوفت — Awad Soft", Left, 37, _paint);
+            PdfArabicText.Draw(_canvas!, $"صفحة {_pageNumber}", Left, 63, _paint);
             _paint.Color=AndroidColor.Rgb(201,161,81);
-            _canvas.DrawRect(Left,62,Right,65,_paint);
-            _y = 75;
+            _canvas.DrawRect(Left,75,Right,78,_paint);
+            _y = 90;
         }
 
         private void Ensure(float required) { if (_y + required > Bottom) NewPage(); }
 
-        public void PageBreak(string header, string subHeader) { _header=header; _subHeader=subHeader; NewPage(); }
+        public void PageBreak(string header, string subHeader) { _tableHead=null; _header=header; _subHeader=subHeader; NewPage(); }
 
         public void Title(string text)
         {
-            Ensure(50);
-            _paint.SetTypeface(AndroidTypeface.Create("sans-serif", AndroidTypefaceStyle.Bold));
-            _paint.TextSize = 20;
-            _paint.Color = AndroidColor.Rgb(35,37,41);
-            _paint.TextAlign = AndroidPaint.Align.Center;
-            if (_paint.MeasureText(text)>505){Paragraph(text);return;}
-            _canvas!.DrawText(text, Width / 2f, _y + 25, _paint);
-            _y += 48;
+            _tableHead=null;
+            TextBlock(text,18,true,AndroidColor.Rgb(35,37,41),AndroidPaint.Align.Center!);
+            Space(8);
         }
 
         public void Section(string text)
         {
-            Ensure(36);
-            _paint.SetTypeface(AndroidTypeface.Create("sans-serif", AndroidTypefaceStyle.Bold));
-            _paint.TextSize = 14;
-            _paint.Color = AndroidColor.Rgb(128,91,30);
-            _paint.TextAlign = AndroidPaint.Align.Right;
-            if (_paint.MeasureText(text)>505){Paragraph(text);return;}
-            _canvas!.DrawText(text, Right, _y + 20, _paint);
+            _tableHead=null;
+            TextBlock(text,13,true,AndroidColor.Rgb(128,91,30),AndroidPaint.Align.Right!);
+            Ensure(8);
             _paint.StrokeWidth = 1;
-            _canvas.DrawLine(Left, _y + 27, Right, _y + 27, _paint);
-            _y += 34;
+            _canvas!.DrawLine(Left, _y+1, Right, _y+1, _paint);
+            _y += 8;
         }
 
         public void KeyValue(string label, string value)
         {
-            Ensure(26);
             _paint.TextSize = 11;
-            _paint.SetTypeface(AndroidTypeface.Create("sans-serif", AndroidTypefaceStyle.Bold));
+            _paint.SetTypeface(_boldFont);
             _paint.Color = AndroidColor.Black;
             _paint.TextAlign = AndroidPaint.Align.Right;
             if (_paint.MeasureText(label)+_paint.MeasureText(value)>490){Paragraph(label+"  ·  "+value);return;}
-            _canvas!.DrawText(label, Right, _y + 17, _paint);
-            _paint.SetTypeface(AndroidTypeface.Create("sans-serif", AndroidTypefaceStyle.Normal));
+            var height=Math.Max(26,_paint.FontSpacing+5);
+            Ensure(height);
+            _paint.TextSize=11;
+            _paint.SetTypeface(_boldFont);
+            _paint.Color=AndroidColor.Black;
+            _paint.TextAlign=AndroidPaint.Align.Right;
+            var baseline=_y-_paint.Ascent()+1;
+            PdfArabicText.Draw(_canvas!, label, Right, baseline, _paint);
+            _paint.SetTypeface(_normalFont);
             _paint.TextAlign = AndroidPaint.Align.Left;
-            _canvas.DrawText(value, Left, _y + 17, _paint);
-            _y += 24;
+            PdfArabicText.Draw(_canvas!, value, Left, baseline, _paint);
+            _y += height;
         }
 
         public void NumberValue(string label, decimal value, bool count=false)
         {
-            KeyValue(label, value.ToString(count?"N0":"N2"));
+            KeyValue(label, Numeric(value,count));
             Paragraph(count?ArabicNumbers.Words(value):ArabicNumbers.MoneyWords(value));
         }
 
-        public void Paragraph(string text)
+        public void Paragraph(string text) => TextBlock(text,10,false,AndroidColor.Black,AndroidPaint.Align.Right!);
+
+        private void TextBlock(string text,float size,bool bold,AndroidColor color,AndroidPaint.Align alignment)
         {
-            _paint.SetTypeface(AndroidTypeface.Create("sans-serif", AndroidTypefaceStyle.Normal));
-            _paint.TextSize = 10;
+            _paint.SetTypeface(bold?_boldFont:_normalFont);
+            _paint.TextSize = size;
+            var height=Math.Max(19,_paint.FontSpacing+3);
             foreach (var line in PdfLines.Wrap(text, t=>_paint.MeasureText(t),510))
             {
-                Ensure(20);
-                _paint.SetTypeface(AndroidTypeface.Create("sans-serif", AndroidTypefaceStyle.Normal));
-                _paint.TextSize = 10;
-                _paint.Color = AndroidColor.Black;
-                _paint.TextAlign = AndroidPaint.Align.Right;
-                _canvas!.DrawText(line, Right, _y + 15, _paint);
-                _y += 19;
+                Ensure(height);
+                _paint.SetTypeface(bold?_boldFont:_normalFont);
+                _paint.TextSize = size;
+                _paint.Color = color;
+                _paint.TextAlign = alignment;
+                PdfArabicText.Draw(_canvas!, line, alignment==AndroidPaint.Align.Center?Width/2f:Right, _y-_paint.Ascent()+1, _paint);
+                _y += height;
             }
         }
 
         public void TableHeader(string c1, string c2, string c3, string c4)
         {
-            Ensure(30);
-            _paint.Color = AndroidColor.Rgb(246,235,207);
-            _paint.SetStyle(AndroidPaint.Style.Fill);
-            _canvas!.DrawRect(Left, _y, Right, _y + 26, _paint);
-            DrawTableText(c1, c2, c3, c4, true);
-            _y += 28;
+            _tableHead=[c1,c2,c3,c4];
+            Ensure(70);
+            DrawTableHeader();
         }
 
         public void TableRow(string c1, string c2, string c3, string c4)
         {
-            Ensure(34);
-            _paint.Color = AndroidColor.Rgb(210, 220, 214);
-            _paint.SetStyle(AndroidPaint.Style.Stroke);
-            _canvas!.DrawRect(Left, _y, Right, _y + 30, _paint);
-            _paint.SetStyle(AndroidPaint.Style.Fill);
-            DrawTableText(Trim(c1, 28), Trim(c2, 16), Trim(c3, 20), Trim(c4, 16), false);
-            _y += 31;
+            TableFont(false);
+            var values=new[]{c1,c2,c3,c4};
+            var lines=values.Select((value,i)=>PdfLines.Wrap(value,t=>_paint.MeasureText(t),ColumnWidth(i)).ToArray()).ToArray();
+            var total=lines.Max(x=>x.Length);
+            var lineHeight=Math.Max(16,_paint.FontSpacing+2);
+            var required=total*lineHeight+10;
+            if(_y+required>Bottom && required<Bottom-160){NewPage();DrawTableHeader();}
+            var offset=0;
+            while(offset<total)
+            {
+                var count=Math.Min(total-offset,(int)((Bottom-_y-10)/lineHeight));
+                if(count<=0){NewPage();DrawTableHeader();continue;}
+                var height=count*lineHeight+10;
+                _paint.Color=AndroidColor.Rgb(218,213,201);
+                _paint.SetStyle(AndroidPaint.Style.Stroke);
+                _canvas!.DrawRect(Left,_y,Right,_y+height,_paint);
+                _paint.SetStyle(AndroidPaint.Style.Fill);
+                TableFont(false);
+                for(var column=0;column<4;column++)
+                    for(var row=0;row<count && offset+row<lines[column].Length;row++)
+                        PdfArabicText.Draw(_canvas!,lines[column][offset+row],Columns[column],_y+4-_paint.Ascent()+row*lineHeight,_paint);
+                _y+=height+2;
+                offset+=count;
+            }
         }
 
-        private void DrawTableText(string c1, string c2, string c3, string c4, bool bold)
+        private static readonly float[] Columns=[Right-5,392,282,162];
+        private static float ColumnWidth(int i)=>Columns[i]-(i==3?Left:Columns[i+1])-8;
+        private void TableFont(bool bold)
         {
-            var xs = new[] { Right - 5, 392f, 282f, 162f };
-            var values = new[] { c1, c2, c3, c4 };
-            _paint.SetTypeface(AndroidTypeface.Create("sans-serif", bold ? AndroidTypefaceStyle.Bold : AndroidTypefaceStyle.Normal));
+            _paint.SetTypeface(bold?_boldFont:_normalFont);
             _paint.TextSize = 9;
             _paint.Color = AndroidColor.Black;
             _paint.TextAlign = AndroidPaint.Align.Right;
-            for (var i = 0; i < values.Length; i++)
-            {
-                var width=xs[i]-(i==3?Left:xs[i+1])-6;
-                _canvas!.DrawText(PdfLines.Fit(values[i], t=>_paint.MeasureText(t), width), xs[i], _y + 18, _paint);
-            }
+        }
+
+        private void DrawTableHeader()
+        {
+            if(_tableHead==null)return;
+            TableFont(true);
+            var height=Math.Max(27,_paint.FontSpacing+10);
+            _paint.Color=AndroidColor.Rgb(246,235,207);
+            _paint.SetStyle(AndroidPaint.Style.Fill);
+            _canvas!.DrawRect(Left,_y,Right,_y+height,_paint);
+            TableFont(true);
+            for(var i=0;i<4;i++)
+                PdfArabicText.Draw(_canvas!,PdfLines.Fit(_tableHead[i],t=>_paint.MeasureText(t),ColumnWidth(i)),Columns[i],_y+4-_paint.Ascent(),_paint);
+            _y+=height+2;
         }
 
         public void SmallText(string text)
         {
-            Ensure(18);
-            _paint.SetTypeface(AndroidTypeface.Create("sans-serif", AndroidTypefaceStyle.Normal));
-            _paint.TextSize = 8;
-            _paint.Color = AndroidColor.DarkGray;
-            _paint.TextAlign = AndroidPaint.Align.Right;
-            _canvas!.DrawText(Trim(text, 90), Right, _y + 12, _paint);
-            _y += 16;
+            TextBlock(text,8,false,AndroidColor.DarkGray,AndroidPaint.Align.Right!);
         }
 
         public void Space(float amount) { Ensure(amount); _y += amount; }
@@ -424,11 +459,6 @@ public sealed class MobilePdfService
             _document.WriteTo(stream);
         }
 
-        private static string Trim(string? value, int max)
-        {
-            value ??= string.Empty;
-            return value.Length <= max ? value : value[..(max - 1)] + "…";
-        }
     }
 #endif
 }
