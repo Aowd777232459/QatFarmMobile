@@ -48,6 +48,49 @@ foreach(var input in new[]{"1,5","١٢٫٣٤٥","-50","1e3","", "999999999999999
 if(!FarmSettlement.TryReadAmount("٠",out var zero)||zero!=0)throw new Exception("Arabic zero");
 Console.WriteLine("Settlement and integrated ledger scenarios passed.");
 
+// Different fractional partnerships, loss positions and same-day sales. Supply
+// records out of order and independently check running balances in integer cents.
+var rng = new Random(310);
+for (int run = 0; run < 500; run++)
+{
+    long loss = rng.Next(500_000);
+    var policy = new FarmSettlementPolicy
+    {
+        FarmId = 1, StartDate = start, OpeningLoss = loss / 100m,
+        OwnerPercent = run switch { 0 => 0m, 1 => 100m, _ => rng.Next(10_001) / 100m },
+        ShareOfPartnerPercent = rng.Next(10_001) / 100m
+    };
+    var sales = Enumerable.Range(0,100).Select(i =>
+        Invoice(i+1, rng.Next(1,600_000)/100m, rng.Next(350_000)/100m, rng.Next(10_000)/100m, i/2)).ToArray();
+    var costs = Enumerable.Range(0,50).Select(i => new CultivationExpense
+    {
+        Id = i+1, FarmId = 1, ExpenseDate = start.AddDays(i), Amount = rng.Next(1,400_000)/100m
+    }).ToArray();
+    var actual = FarmSettlement.Calculate(sales.Reverse(),costs.Reverse(),policy);
+    Eq(actual.Count,sales.Length,"sale count");
+    for (int i = 0; i < sales.Length; i++)
+    {
+        if (i % 2 == 0) loss += (long)(costs[i/2].Amount * 100m);
+        var sale = sales[i];
+        var line = actual[i];
+        long net = (long)((sale.GrossAmount - sale.TotalExpenses - sale.ZakatAmount) * 100m);
+        long free = Math.Max(0, net-loss);
+        Eq(line.Invoice.Id,sale.Id,"chronological order");
+        Eq(line.Opening*100,loss,"loss before sale");
+        Eq(line.Recovery*100,Math.Min(Math.Max(net,0),loss),"recovery limit");
+        loss = Math.Max(0, loss-net);
+        Eq(line.Closing*100,loss,"loss carried");
+        Eq(line.Distributable*100,free,"distributable after recovery");
+        Eq((line.PrivateRight+line.HalfRight+line.PartnerRight)*100,free,"no rounding imbalance");
+        if (line.PrivateRight<0 || line.HalfRight<0 || line.PartnerRight<0)
+            throw new Exception("Negative allocation");
+    }
+    var statement = PartnerSettlement.Calculate(actual,[],policy);
+    var journal = PartnerLedger.Build(statement,policy);
+    Eq(journal.Sum(x => x.Credit=="203" ? x.Cents : 0L),statement.Last().Balance*100,"partner postings");
+}
+Console.WriteLine("PASS 50,000 sale settlements across 500 ownership and recovery scenarios.");
+
 namespace SQLite {
 [AttributeUsage(AttributeTargets.Class)] public sealed class TableAttribute(string name):Attribute { public string Name {get;}=name; }
 [AttributeUsage(AttributeTargets.Property)] public sealed class PrimaryKeyAttribute:Attribute {}
