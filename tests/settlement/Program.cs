@@ -31,7 +31,17 @@ Eq(Net("101"),300000,"cash paid");Eq(Net("102"),-200000,"bank received");
 Eq(Net("120"),-2000000,"capital asset");Eq(Net("105"),50000,"unknown funding isolated");
 Eq(Net("303"),-687500,"profit allocation not expense");
 Eq(posted.Where(x=>x.Debit.StartsWith("5")||x.Credit.StartsWith("5")).Count(),0,"no duplicate expense");
-Eq(posted.Sum(x=>x.Cents),posted.Sum(x=>x.Cents),"paired postings");
+if(posted.Any(x=>x.Cents<=0||x.Debit==x.Credit||!Ledger.Accounts.ContainsKey(x.Debit)||!Ledger.Accounts.ContainsKey(x.Credit)))throw new Exception("Invalid journal posting");
+Eq(Ledger.Accounts.Keys.Sum(Net),0,"trial balance net");
+Eq(Net("301"),2100000,"owner funding and personal advance");
+Eq(Net("304"),1000000,"partner capital allocation");
+foreach(var input in new[]{"١٥٬٠٠٠٫٥٠","۱۵۰۰۰.۵۰","15,000.50","15000.5"}){
+    if(!FarmSettlement.TryReadAmount(input,out var value))throw new Exception("Rejected "+input);
+    Eq(value,15000.50m,"Arabic amount");
+}
+foreach(var input in new[]{"1,5","١٢٫٣٤٥","-50","1e3","", "99999999999999999999999"})
+    if(FarmSettlement.TryReadAmount(input,out _))throw new Exception("Accepted invalid input: "+input);
+if(!FarmSettlement.TryReadAmount("٠",out var zero)||zero!=0)throw new Exception("Arabic zero");
 Console.WriteLine("Settlement and integrated ledger scenarios passed.");
 
 namespace SQLite {
