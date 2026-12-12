@@ -300,19 +300,32 @@ def verify_pdf(path, min_pages):
     pages = int(re.search(r"^Pages:\s+(\d+)$", metadata, re.M).group(1))
     assert pages >= min_pages, f"Expected a paginated report, got {pages} pages"
     extracted = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
-    compact = "".join(c for c in unicodedata.normalize("NFKC", extracted)
+    normalized = unicodedata.normalize("NFKC", extracted)
+    compact = "".join(c for c in normalized
                       if not c.isspace() and unicodedata.category(c) != "Cf")
-    for token in (FARM, CUSTOMER, REFERENCE, "625.00", "25.00", "30.00", "570.00", "200.00", "425.00"):
+    path.with_suffix(".txt").write_text(extracted)
+    for token in (FARM, CUSTOMER, "625.00", "25.00", "30.00", "570.00", "200.00", "425.00"):
         assert token in compact, f"Missing or truncated invoice content in {path.name}: {token}"
-    assert len(re.findall(r"[\u0621-\u064a]", extracted)) >= 150, "Arabic text is absent or not extractable"
+    # These A4 documents reserve y=0..78 for their repeated title, farm and page
+    # number. Remove only that region so a reference continuing on the next page
+    # is reconstructed without the header inserted into it. Never sort/reorder
+    # reference characters: visual bidi mistakes must still fail this assertion.
+    assert re.search(r"^Page size:\s+595\s+x\s+842\s+pts", metadata, re.M), "Unexpected PDF page dimensions"
+    body = subprocess.check_output(["pdftotext", "-layout", "-r", "72", "-x", "0", "-y", "80", "-W", "595", "-H", "762", str(path), "-"], text=True)
+    path.with_suffix(".body.txt").write_text(body)
+    body_compact = "".join(c for c in unicodedata.normalize("NFKC", body)
+                           if not c.isspace() and unicodedata.category(c) != "Cf")
+    reference = re.search(r"QA_PDF_REFERENCE_.*?END", body_compact)
+    assert reference and reference.group() == REFERENCE, f"Missing, reordered or truncated reference in {path.name}: {reference.group() if reference else 'not found'}"
+    arabic_characters = len(re.findall(r"[\u0621-\u064a]", normalized))
+    assert arabic_characters >= 150, "Arabic text is absent or not extractable"
     fonts = subprocess.check_output(["pdffonts", str(path)], text=True)
     font_rows = [row.split() for row in fonts.splitlines()[2:] if row.strip()]
     assert font_rows and all(len(row) >= 6 and row[-5] == "yes" for row in font_rows), "PDF fonts are not embedded"
     assert "Noto" in fonts, "Expected the bundled Arabic font in the generated PDF"
-    path.with_suffix(".txt").write_text(extracted)
     path.with_suffix(".fonts.txt").write_text(fonts)
-    subprocess.run(["pdftoppm", "-r", "100", "-f", "1", "-singlefile", "-png", str(path), str(path.with_suffix(""))], check=True)
-    return {"file": path.name, "pages": pages, "embedded_fonts": len(font_rows), "arabic_characters": len(re.findall(r"[\u0621-\u064a]", extracted))}
+    subprocess.run(["pdftoppm", "-r", "100", "-png", str(path), str(path.with_suffix(""))], check=True)
+    return {"file": path.name, "pages": pages, "embedded_fonts": len(font_rows), "arabic_characters": arabic_characters, "reference_characters": len(reference.group())}
 
 
 def verify_database(output):
@@ -335,6 +348,7 @@ def verify_database(output):
         invoice = db.execute("SELECT i.* FROM SalesInvoices i JOIN Farms f ON f.Id=i.FarmId WHERE f.Name=? AND i.IsDeleted=0", (FARM,)).fetchall()
         assert len(invoice) == 1, "Expected one committed invoice, with no duplicate save"
         invoice = invoice[0]
+        assert invoice["Notes"] == REFERENCE, "The Android input did not persist the complete reference before PDF generation"
         for column, expected in {"GrossAmount": "625", "TotalExpenses": "25", "ZakatAmount": "30", "NetAmount": "570", "AmountPaid": "200", "AmountDue": "425"}.items():
             assert Decimal(str(invoice[column])) == Decimal(expected), (column, invoice[column], expected)
         assert invoice["Status"] == 1 and invoice["ZakatAfterExpenses"] == 1 and invoice["PaymentMethod"] == 0
@@ -349,8 +363,8 @@ def verify_database(output):
             balances[credit] -= cents
         assert dict(balances) == {"110": 42500, "401": -62500, "101": 17500, "501": 2500, "503": 3000, "202": -3000}, dict(balances)
         assert sum(balances.values()) == 0
-        progress("[DATA] Invoice lines, totals and six ledger balances matched")
-        return {"invoice_id": invoice["Id"], "invoice_number": invoice["InvoiceNumber"], "items": len(items), "balances_in_cents": dict(balances)}
+        progress("[DATA] Complete invoice reference, two lines, totals and six ledger balances matched")
+        return {"invoice_id": invoice["Id"], "invoice_number": invoice["InvoiceNumber"], "items": len(items), "reference_characters": len(invoice["Notes"]), "balances_in_cents": dict(balances)}
 
 
 def main():
@@ -379,8 +393,10 @@ def main():
         ui.tap("المحاسبة العامة")
         ui.find("ميزان المراجعة")
         ui.capture("ledger")
+        database_evidence = verify_database(args.output)
+        (args.output / "database-verification.json").write_text(json.dumps(database_evidence, ensure_ascii=False, indent=2))
         pdf_evidence = [verify_pdf(invoice_pdf, 2), verify_pdf(annual_pdf, 3)]
-        evidence = {"apk": args.apk.name, "database": verify_database(args.output), "pdfs": pdf_evidence}
+        evidence = {"apk": args.apk.name, "database": database_evidence, "pdfs": pdf_evidence}
         (args.output / "verification.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
         print(json.dumps(evidence, ensure_ascii=False, indent=2))
         print("Verified real Android UI invoice, persisted double entry, Arabic PDF contents, embedded fonts and page rendering.")

@@ -374,14 +374,14 @@ public sealed class MobilePdfService
             _paint.SetTypeface(bold?_boldFont:_normalFont);
             _paint.TextSize = size;
             var height=Math.Max(19,_paint.FontSpacing+3);
-            foreach (var line in PdfLines.Wrap(text, t=>_paint.MeasureText(t),510))
+            foreach (var line in PdfArabicText.Wrap(text, t=>_paint.MeasureText(t),510))
             {
                 Ensure(height);
                 _paint.SetTypeface(bold?_boldFont:_normalFont);
                 _paint.TextSize = size;
                 _paint.Color = color;
                 _paint.TextAlign = alignment;
-                PdfArabicText.Draw(_canvas!, line, alignment==AndroidPaint.Align.Center?Width/2f:Right, _y-_paint.Ascent()+1, _paint);
+                PdfArabicText.Draw(_canvas!, line.Text, alignment==AndroidPaint.Align.Center?Width/2f:Right, _y-_paint.Ascent()+1, _paint,line.RightToLeft);
                 _y += height;
             }
         }
@@ -397,7 +397,7 @@ public sealed class MobilePdfService
         {
             TableFont(false);
             var values=new[]{c1,c2,c3,c4};
-            var lines=values.Select((value,i)=>PdfLines.Wrap(value,t=>_paint.MeasureText(t),ColumnWidth(i)).ToArray()).ToArray();
+            var lines=values.Select((value,i)=>PdfArabicText.Wrap(value,t=>_paint.MeasureText(t),ColumnWidth(i)).ToArray()).ToArray();
             var total=lines.Max(x=>x.Length);
             var lineHeight=Math.Max(16,_paint.FontSpacing+2);
             var required=total*lineHeight+10;
@@ -415,7 +415,10 @@ public sealed class MobilePdfService
                 TableFont(false);
                 for(var column=0;column<4;column++)
                     for(var row=0;row<count && offset+row<lines[column].Length;row++)
-                        PdfArabicText.Draw(_canvas!,lines[column][offset+row],Columns[column],_y+4-_paint.Ascent()+row*lineHeight,_paint);
+                    {
+                        var line=lines[column][offset+row];
+                        PdfArabicText.Draw(_canvas!,line.Text,Columns[column],_y+4-_paint.Ascent()+row*lineHeight,_paint,line.RightToLeft);
+                    }
                 _y+=height+2;
                 offset+=count;
             }

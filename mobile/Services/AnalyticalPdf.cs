@@ -62,11 +62,11 @@ public static class AnalyticalPdf
                 paint.TextSize=heading?15:11;
                 paint.SetTypeface(heading?boldFont:normalFont);
                 var height=Math.Max(heading?27:19,paint.FontSpacing+3);
-                var chunks=PdfLines.Wrap(value,t=>paint.MeasureText(t),510);
+                var chunks=PdfArabicText.Wrap(value,t=>paint.MeasureText(t),510);
                 foreach(var chunk in chunks){
                     if(y+height>800){NewPage();paint.TextSize=heading?15:11;paint.SetTypeface(heading?boldFont:normalFont);}
                     paint.TextAlign=Paint.Align.Right;paint.Color=heading?slate:Color.Black;
-                    PdfArabicText.Draw(page!.Canvas!, chunk,555,y-paint.Ascent()+1,paint);y+=height;
+                    PdfArabicText.Draw(page!.Canvas!, chunk.Text,555,y-paint.Ascent()+1,paint,chunk.RightToLeft);y+=height;
                 }
             }
             void Amount(string label,decimal value){Line(label+" : "+decimal.Round(value,2,MidpointRounding.AwayFromZero).ToString("N2",System.Globalization.CultureInfo.InvariantCulture));Line(ArabicNumbers.MoneyWords(value));}
