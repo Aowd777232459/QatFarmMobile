@@ -1,0 +1,48 @@
+@page "/zakat"
+@inject QatFarmService Service
+@inject AppSession Session
+
+<h1>@Theme.Title("Zakat")</h1>
+@if (!string.IsNullOrEmpty(message)){<div class="alert @(ok?"success":"danger")">@message</div>}
+<div class="summary-strip"><span>إجمالي الزكاة المعلقة: <b>@ArabicNumbers.Money(rows.Sum(x=>x.Invoice.ZakatAmount))</b></span></div>
+@if(Session.CanRecordPayments){
+ <div class="panel">
+  <label>تذكير الزكاة على هذا الجوال</label>
+  <select class="form-control" @bind="days">
+   <option value="0">متوقف</option><option value="1">يومي</option><option value="7">أسبوعي</option><option value="30">كل 30 يومًا</option>
+  </select>
+  <button class="btn" @onclick="Configure">حفظ التذكير</button>
+  <small>يرسل أندرويد تنبيهًا قرب التاسعة صباحًا عند وجود مستحقات. قد يؤخّر توفير الطاقة الموعد.</small>
+ </div>
+}
+<div class="card-list">
+@foreach(var row in rows)
+{
+ <div class="data-card">
+  <div class="grow"><strong>@row.Invoice.InvoiceNumber</strong><small>@row.FarmName — @row.Invoice.InvoiceDate.ToString("yyyy/MM/dd")</small><div class="money-line"><span>الزكاة @ArabicNumbers.Money(row.Invoice.ZakatAmount)</span></div></div>
+  @if(Session.CanRecordPayments){<button class="btn small success" @onclick="() => Start(row)">تأكيد الدفع</button>}
+ </div>
+}
+</div>
+@if(selected is not null)
+{
+ <div class="modal-backdrop"><div class="modal-card">
+  <h2>تأكيد دفع الزكاة</h2>
+  <label>رقم السند أو المرجع</label><input class="form-control" @bind="reference" />
+  <div class="actions"><button class="btn success" @onclick="ConfirmAsync">تأكيد</button><button class="btn ghost" @onclick="Close">إلغاء</button></div>
+ </div></div>
+}
+@code {
+ private int days=ZakatNotifications.Days;
+ private async Task Configure(){
+  if(!Session.CanRecordPayments)return;
+  try{await ZakatNotifications.ConfigureAsync(days);ok=true;message=days==0?"أوقفت التنبيهات.":"تم ضبط التنبيه الدوري.";}
+  catch(Exception ex){ok=false;days=ZakatNotifications.Days;message=ex.Message;}
+ }
+ private List<InvoiceListRow> rows=[]; private InvoiceListRow? selected; private string? reference; private string? message; private bool ok;
+ protected override async Task OnInitializedAsync()=>await LoadAsync();
+ private async Task LoadAsync()=>rows=await Service.GetPendingZakatAsync();
+ private void Start(InvoiceListRow row){selected=row;reference=null;}
+ private void Close(){selected=null;reference=null;}
+ private async Task ConfirmAsync(){if(selected is null)return;try{await Service.ConfirmZakatPaidAsync(selected.Invoice.Id,reference);ok=true;message="تم تأكيد دفع الزكاة.";Close();await LoadAsync();if(rows.Count==0)ZakatNotifications.Clear();}catch(Exception ex){ok=false;message=ex.Message;}}
+}

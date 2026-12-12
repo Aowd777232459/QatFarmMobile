@@ -22,44 +22,39 @@ public static class AnalyticalPdf
         using var paint=new Paint(PaintFlags.AntiAlias);
         PdfDocument.Page? page=null;
         int number=0; float y=0;
-        var slate=Color.Rgb(52,73,82); var gold=Color.Rgb(181,143,73);
+        var slate=Color.Rgb(35,37,41); var gold=Color.Rgb(181,143,73);
         void NewPage()
         {
             if(page is not null)doc.FinishPage(page);
-            page=doc.StartPage(new PdfDocument.PageInfo.Builder(595,842,++number).Create());
-            var c=page.Canvas;
+            page=doc.StartPage(new PdfDocument.PageInfo.Builder(595,842,++number).Create())!;
+            var c=page.Canvas!;
             c.DrawColor(Color.White);
             paint.Color=slate;c.DrawRect(24,24,571,83,paint);
             paint.TextAlign=Paint.Align.Right;paint.Color=Color.White;paint.TextSize=17;
             paint.SetTypeface(Typeface.Create("sans-serif",TypefaceStyle.Bold));
             c.DrawText(single?"فاتورة البيع وكشف تصفية العائد الزراعي":"تقرير تصفية العائد الزراعي",555,48,paint);
-            paint.TextSize=11;c.DrawText(farmName,555,69,paint);
+            paint.TextSize=11;c.DrawText(PdfLines.Fit(farmName,t=>paint.MeasureText(t),340),555,69,paint);
             paint.Color=gold;c.DrawRect(24,84,571,87,paint);
-            paint.TextAlign=Paint.Align.Left;paint.Color=slate;c.DrawText(number.ToString(),35,69,paint);
+            paint.TextAlign=Paint.Align.Left;paint.Color=Color.White;c.DrawText("عواد سوفت — Awad Soft",35,48,paint);c.DrawText("صفحة "+number,35,69,paint);
             y=102;
         }
         void Line(string value,bool heading=false)
         {
             paint.TextSize=heading?15:11;
             paint.SetTypeface(Typeface.Create("sans-serif",heading?TypefaceStyle.Bold:TypefaceStyle.Normal));
-            var chunks=new List<string>();var part="";
-            foreach(var word in value.Split(' ',StringSplitOptions.RemoveEmptyEntries)){
-                var trial=part.Length==0?word:part+" "+word;
-                if(paint.MeasureText(trial)>510 && part.Length>0){chunks.Add(part);part=word;}else part=trial;
-            }
-            if(part.Length>0)chunks.Add(part);
+            var chunks=PdfLines.Wrap(value,t=>paint.MeasureText(t),510);
             foreach(var chunk in chunks){
                 if(y>795){NewPage();paint.TextSize=heading?15:11;paint.SetTypeface(Typeface.Create("sans-serif",heading?TypefaceStyle.Bold:TypefaceStyle.Normal));}
                 paint.TextAlign=Paint.Align.Right;paint.Color=heading?slate:Color.Black;
-                page!.Canvas.DrawText(chunk,555,y,paint);y+=heading?24:17;
+                page!.Canvas!.DrawText(chunk,555,y,paint);y+=heading?24:17;
             }
         }
         void Amount(string label,decimal value){Line(label+" : "+value.ToString("N2",System.Globalization.CultureInfo.InvariantCulture));Line(FarmSettlement.Words(value));}
         NewPage();
         Line($"الفترة: {from:yyyy/MM/dd} — {to:yyyy/MM/dd}");
         Line("تصفية تشغيلية قبل الحسابات الشخصية والرأسمالية",true);
-        Line("النسب: ملكية خاصة "+policy.OwnerPercent.ToString("0.##")+"% ("+FarmSettlement.IntegerWords((long)policy.OwnerPercent)+
-             ")؛ نسبة المناصفة من حصة الشريك "+policy.ShareOfPartnerPercent.ToString("0.##")+"% ("+FarmSettlement.IntegerWords((long)policy.ShareOfPartnerPercent)+")");
+        Line("الملكية الخاصة "+ArabicNumbers.Percent(policy.OwnerPercent));
+        Line("المناصفة من حصة الشريك "+ArabicNumbers.Percent(policy.ShareOfPartnerPercent));
         if(!single){
             Amount("إجمالي إيرادات المبيعات",rows.Sum(x=>x.Invoice.GrossAmount));
             Amount("المصروفات التشغيلية المباشرة",rows.Sum(x=>x.Invoice.TotalExpenses));
@@ -91,7 +86,10 @@ public static class AnalyticalPdf
             Line("تصفية الإيرادات واسترداد الخسائر",true);
             Amount("إجمالي إيرادات المبيعات",i.GrossAmount);
             Amount("المصروفات التشغيلية",i.TotalExpenses);
+            Line("الزكاة "+ArabicNumbers.Percent(i.ZakatPercent)+" · "+ArabicNumbers.BasisLabel(i.ZakatAfterExpenses));
             Amount("الزكاة المحتسبة",i.ZakatAmount);
+            Line(i.ZakatStatus==ZakatPaymentStatus.Paid?"مسددة "+i.ZakatPaymentReference:i.ZakatStatus==ZakatPaymentStatus.Pending?"معلقة":"غير مطبقة");
+            Amount("الخسارة المضافة من هذه البيعة",row.AddedLoss);
             Amount("صافي العائد قبل الاسترداد",i.GrossAmount-i.TotalExpenses-i.ZakatAmount);
             Amount("رصيد الخسائر قبل البيعة",row.Opening);
             Amount("الخسائر المستردة",row.Recovery);
@@ -104,6 +102,9 @@ public static class AnalyticalPdf
             Amount("استحقاق الشريك",row.PartnerRight);
             Line("الذمم المدينة والتحصيل (الوضع الحالي للفاتورة)",true);
             Amount("المبلغ المحصل",i.AmountPaid);Amount("الرصيد المستحق على العميل",i.AmountDue);
+            foreach(var payment in await service.InvoiceReceiptsAsync(i.Id))
+                Line($"سند قبض {payment.ReferenceNumber} · {payment.PaymentDate:yyyy/MM/dd} · {ArabicNumbers.Money(payment.Amount)}");
+            if(!string.IsNullOrWhiteSpace(i.Notes)) Line(i.Notes);
             Line("الاستحقاق المحاسبي لا يعني توفر النقدية. لا تخصم السلف والتحسينات من إيراد البيع.");
             Line("توقيع المحاسب: ..................     توقيع المراجع: ..................");
         }

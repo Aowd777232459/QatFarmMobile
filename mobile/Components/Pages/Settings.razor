@@ -1,8 +1,10 @@
 @page "/settings"
 @inject BackupService Backup
+@inject QatFarm.Mobile.Data.MobileDb Database
 @inject AppSession Session
 @inject NavigationManager Navigation
-<h1>الإعدادات والنسخ الاحتياطي</h1>
+<h1>@Theme.Title("Settings")</h1>
+<AppearancePanel />
 @if(Session.IsAdmin)
 {
  <div class="panel">
@@ -17,16 +19,42 @@
     <button class="btn danger" disabled="@busy" @onclick="RestoreAsync">تأكيد واختيار الملف</button>
     <button class="btn ghost" disabled="@busy" @onclick="()=>confirm=false">إلغاء</button>
   }
+  <h2>فحص البيانات ونقاط الاستعادة</h2>
+  <p>يحدّث التطبيق نسخة اليوم بعد تغيّر البيانات أثناء التشغيل كل خمس دقائق، ويحفظ آخر سبعة أيام مستخدمة ونسخاً قبل الترقية والاستعادة والمزامنة. تحذف النسخ الخاصة عند إزالة التطبيق.</p>
+  <button class="btn" disabled="@busy" @onclick="Check">فحص سلامة البيانات والأرصدة</button>
+  @if(Database.BackupError!=""){<p class="alert danger">@Database.BackupError</p>}
+  <select class="form-control" @bind="snapshot">
+   <option value="">اختر نسخة خاصة</option>
+   @foreach(var file in Database.Snapshots()){
+    <option value="@file">@Reason(file) · @File.GetLastWriteTime(file).ToString("yyyy/MM/dd HH:mm:ss")</option>
+   }
+  </select>
+  @if(snapshot!=""){
+   <p>يستبدل هذا الإجراء جميع البيانات الحالية بالنسخة المحددة ويعيدك لتسجيل الدخول.</p>
+   <button class="btn danger" disabled="@busy" @onclick="RestoreLocal">تأكيد الرجوع إلى النسخة المحددة</button>
+  }
   <a href="/local-archive">الأرشيف المحلي والملفات المقروءة</a>
   @if(!string.IsNullOrEmpty(message)){<div class="alert @(ok?"success":"danger")">@message</div>}
  </div>
 }
 <div class="panel">
  <h2>معلومات التطبيق</h2>
- <div class="setting-row"><span>الإصدار</span><strong>1.5.0</strong></div>
+ <div class="setting-row"><span>الإصدار</span><strong>3.1.0</strong></div>
  <div class="actions"><a class="btn ghost" href="/privacy">سياسة الخصوصية</a></div>
 </div>
 @code {
+ private string snapshot="";
+ private static string Reason(string path)=>Path.GetFileName(path).Split('-')[0] switch{"sync"=>"قبل المزامنة","restore"=>"قبل الاستعادة","upgrade"=>"قبل التحديث",_=>"تلقائية"};
+ private async Task Check(){
+  if(!Session.IsAdmin||busy)return;busy=true;
+  try{await Database.CheckAsync();ok=true;message="اجتازت قاعدة البيانات والفواتير والأستاذ وجاري الشريك فحوص المطابقة.";}
+  catch(Exception ex){ok=false;message=ex.Message;}finally{busy=false;}
+ }
+ private async Task RestoreLocal(){
+  if(busy||!Session.IsAdmin||!Database.Snapshots().Contains(snapshot))return;busy=true;
+  try{await using var stream=File.OpenRead(snapshot);await Database.ReplaceDatabaseAsync(stream);Session.Logout();Navigation.NavigateTo("/");}
+  catch(Exception ex){ok=false;message=ex.Message;}finally{busy=false;}
+ }
  private string? message; private bool ok,busy,confirm;
  private async Task ExportAsync(){
   if(busy||!Session.IsAdmin)return;busy=true;

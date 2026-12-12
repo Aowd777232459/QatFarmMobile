@@ -4,13 +4,13 @@
 @inject MobilePdfService Pdf
 @inject AppSession Session
 
-<h1>التقارير المحاسبية التحليلية</h1>
+<h1>@Theme.Title("AnalyticalReports")</h1>
 @if(!Session.CanRecordPayments){<p>هذه الصفحة للمدير والمحاسب.</p>}
 else
 {
     <div class="panel">
         <label>المزرعة</label>
-        <select class="form-control" value="@farmId" @onchange="ChangeFarm">
+        <select class="form-control" value="@farmId" disabled="@busy" @onchange="ChangeFarm">
             <option value="0">اختر المزرعة</option>
             @foreach(var f in farms){<option value="@f.Id">@f.Name</option>}
         </select>
@@ -19,8 +19,12 @@ else
             <h2>إعداد التصفية لأول مرة</h2>
             <p>اختر تاريخ بداية التصفية، وأدخل خسائر التربية غير المستردة قبل هذا التاريخ فقط. لا تدخل خسائر مسجلة بعده مرة أخرى. لا تعدل هذه النسب بعد بدء التصفية.</p>
             <label>بداية التصفية</label><input type="date" @bind="startDate" />
-            <label>نسبة الملكية الخاصة % (عدد صحيح)</label><InputNumber @bind-Value="own" />
-            <label>نسبة حق المناصفة من حصة الشريك % (عدد صحيح)</label><InputNumber @bind-Value="share" />
+            <label>نسبة الملكية الخاصة %</label><input type="text" inputmode="decimal" @bind="ownerText" @bind:event="oninput" />
+            <label>نسبة حق المناصفة من حصة الشريك %</label><input type="text" inputmode="decimal" @bind="shareText" @bind:event="oninput" />
+            @if(own is >=0 and <=100 && share is >=0 and <=100){
+                var partner=(100-own)*(100-share)/100;
+                <p>من العائد بعد استرداد الخسائر يصل المالك إلى @ArabicNumbers.Percent(100-partner) والشريك إلى @ArabicNumbers.Percent(partner).</p>
+            }
             <label>رصيد خسائر التربية الافتتاحي</label><input class="form-control" type="text" inputmode="decimal" @bind="initialLossText" @bind:event="oninput" /><small>@(FarmSettlement.TryReadAmount(initialLossText,out var initialLossPreview)?M(initialLossPreview):"أدخل مبلغًا صحيحًا")</small>
             <button class="btn primary" disabled="@busy" @onclick="SavePolicy">اعتماد إعدادات التصفية</button>
         }
@@ -119,7 +123,9 @@ else
     private long farmId;
     private FarmSettlementPolicy? policy;
     private DateTime startDate=DateTime.Today,anchor=DateTime.Today,endDate=DateTime.Today,from,to;
-    private int own=100,share=0;
+    private string ownerText="100",shareText="0";
+    private decimal own=>FarmSettlement.ReadAmountOrInvalid(ownerText);
+    private decimal share=>FarmSettlement.ReadAmountOrInvalid(shareText);
     private decimal opening,newLoss,closing,partnerOpening,partnerClosing;
     private string initialLossText="0",movementAmountText="",partnerFundedText="0";
     private decimal initialLoss=>FarmSettlement.ReadAmountOrInvalid(initialLossText);
@@ -133,17 +139,21 @@ else
     private bool loaded,busy;
     private List<SettlementLine> rows=[];
     private static string M(decimal amount)=>amount.ToString("N2")+" — "+FarmSettlement.Words(amount);
-    protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments)farms=await Service.GetFarmsAsync(true);}
+    protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments)farms=await Service.GetFarmsAsync();}
     private async Task ChangeFarm(ChangeEventArgs e){
         if(busy)return;
         loaded=false;policy=null;message="";
+        ownerText="100";shareText=initialLossText=partnerFundedText="0";startDate=movementDate=DateTime.Today;
+        movementAmountText=movementRef=movementMemo=movementSource=movementAccount="";
+        movementKind="advance";
         long.TryParse(e.Value?.ToString(),out farmId);
         if(farmId==0||!Session.CanRecordPayments)return;
+        busy=true;
         try{
             var db=await Database.GetAsync();
             await db.CreateTableAsync<FarmSettlementPolicy>();
             policy=await db.FindAsync<FarmSettlementPolicy>(farmId);
-        }catch(Exception ex){message=ex.Message;}
+        }catch(Exception ex){message=ex.Message;}finally{busy=false;}
     }
     private async Task SavePolicy(){
         if(busy||!Session.CanRecordPayments||farmId==0||policy is not null)return;

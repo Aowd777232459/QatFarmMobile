@@ -1,0 +1,27 @@
+<section class="panel">
+ <h2>مظهر التطبيق</h2>
+ <div class="form-grid">
+  <label>الخط<select @bind="font" @bind:after="Apply"><option value="sans">عربي واضح</option><option value="kufi">كوفي</option><option value="naskh">نسخ</option><option value="system">خط الجهاز</option></select></label>
+  <label>الحجم<select @bind="size" @bind:after="Apply"><option value="auto">حسب الشاشة</option><option value="small">صغير</option><option value="medium">متوسط</option><option value="large">كبير</option></select></label>
+  <label>الألوان<select @bind="scheme" @bind:after="Apply"><option value="ivory">فحمي وعاجي</option><option value="dark">فحمي داكن</option><option value="auto">حسب الجهاز</option></select></label>
+  <label>لون التمييز<select @bind="accent" @bind:after="Apply"><option value="gold">ذهبي</option><option value="copper">نحاسي</option><option value="mint">نعناعي</option></select></label>
+ </div>
+ <h2>عناوين الصفحات</h2>
+ <label>الصفحة<select @bind="page" @bind:after="ReadTitle">@foreach(var p in Appearance.Pages){<option value="@p.Key">@p.Value</option>}</select></label>
+ <label>العنوان<input maxlength="50" @bind="heading" /></label>
+ <div class="actions">
+  <button class="btn primary" @onclick="Save">حفظ العنوان</button>
+  <button class="btn" @onclick="Reset">استعادة المظهر والعناوين</button>
+ </div>
+ <p role="status">@note</p>
+</section>
+@code {
+ private string font="",size="",scheme="",accent="",page="Home",heading="",note="";
+ protected override void OnInitialized(){
+  (font,size,scheme,accent)=(Theme.Font,Theme.Size,Theme.Scheme,Theme.Accent);ReadTitle();
+ }
+ private void ReadTitle(){heading=Theme.Title(page);note="";}
+ private void Apply()=>Theme.Apply(font,size,scheme,accent);
+ private void Save(){Theme.Rename(page,heading);ReadTitle();note="تم حفظ العنوان.";}
+ private void Reset(){Theme.Reset();OnInitialized();note="استُعيد المظهر الأصلي.";}
+}

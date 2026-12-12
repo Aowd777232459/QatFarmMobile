@@ -2,7 +2,7 @@
 @inject QatFarm.Mobile.Data.MobileDb Database
 @inject AppSession Session
 
-<h1>الأرشيف المحلي والملفات المقروءة</h1>
+<h1>@Theme.Title("LocalArchive")</h1>
 @if(!Session.IsAdmin){<p>هذه الإعدادات للمدير فقط.</p>}
 else
 {

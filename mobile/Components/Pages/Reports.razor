@@ -1,0 +1,57 @@
+@page "/reports"
+@inject QatFarmService Service
+@inject MobilePdfService Pdf
+
+<div class="page-head"><h1>@Theme.Title("Reports")</h1></div>
+<div class="panel">
+ <div class="form-grid">
+  <div><label>المزرعة</label><InputSelect class="form-control" @bind-Value="farmId" @bind-Value:after="ClearSummary"><option value="0">اختر المزرعة</option>@foreach(var f in farms){<option value="@f.Id">@f.Name</option>}</InputSelect></div>
+  <div><label>السنة</label><input class="form-control" type="number" @bind="year" @bind:after="ClearSummary" /></div>
+ </div>
+ <div class="actions"><button class="btn" @onclick="ShowAsync">عرض الملخص</button><button class="btn primary" @onclick="InvoicesPdfAsync">طباعة جميع الفواتير بالتفصيل (PDF)</button><button class="btn primary" @onclick="CultivationPdfAsync">PDF خسائر التربية</button></div>
+ @if(!string.IsNullOrEmpty(message)){<div class="alert danger">@message</div>}
+</div>
+@if(summary is not null)
+{
+ <div class="stat-grid">
+  <div class="stat-card"><span>المبيعات</span><strong>@ArabicNumbers.Money(summary.GrossSales)</strong></div>
+  <div class="stat-card"><span>المحصّل</span><strong>@ArabicNumbers.Money(summary.CollectedSales)</strong></div>
+  <div class="stat-card"><span>مصروفات فواتير البيع</span><strong>@ArabicNumbers.Money(summary.InvoiceExpenses)</strong></div>
+  <div class="stat-card"><span>الزكاة</span><strong>@ArabicNumbers.Money(summary.Zakat)</strong></div>
+  <div class="stat-card"><span>خسائر التربية</span><strong>@ArabicNumbers.Money(summary.CultivationExpenses)</strong></div>
+  <div class="stat-card danger"><span>ديون التربية</span><strong>@ArabicNumbers.Money(summary.CultivationDebtOutstanding)</strong></div>
+  <div class="stat-card"><span>الربح المحاسبي</span><strong>@ArabicNumbers.Money(summary.AccountingProfit)</strong></div>
+  <div class="stat-card success"><span>المتاح للتوزيع بعد الاسترداد</span><strong>@ArabicNumbers.Money(summary.SafeDistributableProfit)</strong></div>
+ </div>
+ <p>يتطلب احتساب المتاح اعتماد إعدادات التصفية في التقارير التحليلية. المبلغ تقديري بحسب تحصيل فواتير السنة والتزاماتها.</p>
+ <h2>الفواتير التفصيلية — @summary.FarmName / @summary.Year</h2>
+ <p>عدد الفواتير: @ArabicNumbers.Count(invoices.Count)</p>
+ @foreach(var row in invoices)
+ {
+  <article class="data-card">
+   <div><strong>@row.Invoice.InvoiceNumber</strong><div>@row.CustomerName · @row.Invoice.InvoiceDate.ToString("yyyy/MM/dd")</div>
+   @if(row.Invoice.Status==InvoiceStatus.Cancelled){<span class="badge danger">ملغاة</span>}
+   <div>الإجمالي: @ArabicNumbers.Money(row.Invoice.GrossAmount)</div>
+   <div>المدفوع: @ArabicNumbers.Money(row.Invoice.AmountPaid)</div>
+   <div>المتبقي: @ArabicNumbers.Money(row.Invoice.AmountDue)</div></div>
+   <button class="btn" @onclick="() => PrintInvoiceAsync(row.Invoice.Id)">طباعة الفاتورة بالتفصيل</button>
+  </article>
+ }
+ @if(invoices.Count==0){<p>لا توجد فواتير لهذه الفترة.</p>}
+}
+@code {
+ [SupplyParameterFromQuery(Name="farm")] public long? FarmQuery { get; set; }
+ private List<Farm> farms=[]; private long farmId; private int year=DateTime.Today.Year;
+ private List<InvoiceListRow> invoices=[];
+ private AnnualFinanceSummary? summary; private string? message;
+ protected override async Task OnParametersSetAsync()
+ {
+  farms=await Service.GetFarmsAsync();
+  if(FarmQuery is long id && farms.Any(f=>f.Id==id)){farmId=id;await ShowAsync();}
+ }
+ private void ClearSummary(){summary=null;invoices=[];message=null;}
+ private async Task ShowAsync(){summary=null;invoices=[];try{if(farmId==0)throw new InvalidOperationException("اختر المزرعة.");summary=await Service.GetAnnualFinanceSummaryAsync(farmId,year);invoices=await Service.GetInvoicesAsync(farmId,year);message=null;}catch(Exception ex){message=ex.Message;}}
+ private async Task PrintInvoiceAsync(long id){try{var path=await Pdf.CreateInvoicePdfAsync(id);await Pdf.SharePdfAsync(path,"مشاركة الفاتورة");message=null;}catch(Exception ex){message=ex.Message;}}
+ private async Task InvoicesPdfAsync(){try{if(farmId==0)throw new InvalidOperationException("اختر المزرعة.");var path=await Pdf.CreateAnnualInvoicesPdfAsync(farmId,year);await Pdf.SharePdfAsync(path,"تقرير الفواتير السنوي");}catch(Exception ex){message=ex.Message;}}
+ private async Task CultivationPdfAsync(){try{if(farmId==0)throw new InvalidOperationException("اختر المزرعة.");var path=await Pdf.CreateAnnualCultivationPdfAsync(farmId,year);await Pdf.SharePdfAsync(path,"تقرير خسائر التربية");}catch(Exception ex){message=ex.Message;}}
+}

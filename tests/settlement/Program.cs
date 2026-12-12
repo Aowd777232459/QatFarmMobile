@@ -49,7 +49,7 @@ if(!FarmSettlement.TryReadAmount("٠",out var zero)||zero!=0)throw new Exception
 Console.WriteLine("Settlement and integrated ledger scenarios passed.");
 
 namespace SQLite {
-[AttributeUsage(AttributeTargets.Class)] public sealed class TableAttribute(string name):Attribute {}
+[AttributeUsage(AttributeTargets.Class)] public sealed class TableAttribute(string name):Attribute { public string Name {get;}=name; }
 [AttributeUsage(AttributeTargets.Property)] public sealed class PrimaryKeyAttribute:Attribute {}
 [AttributeUsage(AttributeTargets.Property)] public sealed class AutoIncrementAttribute:Attribute {}
 [AttributeUsage(AttributeTargets.Property)] public sealed class IndexedAttribute:Attribute {}

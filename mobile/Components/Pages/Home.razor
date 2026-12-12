@@ -1,0 +1,64 @@
+@page "/"
+@inject QatFarmService Service
+@inject AppSession Session
+
+<div class="page-head accounting-page-head">
+ <h1>@Theme.Title("Home")</h1>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(error))
+{
+ <div class="alert danger">@error</div>
+ <button class="btn primary" @onclick="LoadAsync" disabled="@loading">إعادة المحاولة</button>
+}
+
+@if (summary is null)
+{
+ <div class="loading">جارٍ التحميل...</div>
+}
+else
+{
+ <section class="overview">
+  <div class="setting-row"><span>مبيعات اليوم</span><small>@DateTime.Today.ToString("yyyy/MM/dd")</small></div>
+  <strong dir="ltr">@summary.SalesToday.ToString("N2") <small>ر.ي</small></strong>
+  <div>@ArabicNumbers.MoneyWords(summary.SalesToday)</div>
+  <a href="/invoices">فتح سجل الفواتير ←</a>
+ </section>
+ <div class="stat-grid">
+  @foreach(var stat in new (string Label,decimal Value)[]{("مبيعات السنة",summary.SalesYear),("صافي السنة",summary.NetYear),("ديون العملاء",summary.CustomerDebts),("ديون التربية",summary.CultivationDebts)}){
+   <div class="stat-card"><span>@stat.Label</span><strong>@stat.Value.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(stat.Value)</small></div>
+  }
+ </div>
+ <a href="/zakat" class="summary-strip">الزكاة المعلقة · @ArabicNumbers.Money(summary.PendingZakat) ←</a>
+ @if (summary.OverdueDebtCount > 0)
+ {
+  <div class="alert danger">ديون متأخرة: @ArabicNumbers.Count(summary.OverdueDebtCount)</div>
+ }
+}
+
+<h2 class="section-title">العمليات</h2>
+<div class="quick-grid accounting-actions">
+ <a class="quick-card" href="/farms"><span class="quick-icon">⌂</span><b>المزارع</b></a>
+ @if(Session.CanRecordPayments){<a class="quick-card" href="/accounting"><span class="quick-icon">≡</span><b>الأستاذ</b></a>}
+ <a class="quick-card" href="/invoice/new"><span class="quick-icon">＋</span><b>فاتورة</b></a>
+ <a class="quick-card" href="/invoices"><span class="quick-icon">▤</span><b>الفواتير</b></a>
+ <a class="quick-card" href="/cultivation"><span class="quick-icon">▦</span><b>التربية</b></a>
+ <a class="quick-card" href="/reports"><span class="quick-icon">▥</span><b>التقارير</b></a>
+</div>
+
+@code {
+ private DashboardSummary? summary;
+ private string? error;
+ private bool loading;
+
+ protected override Task OnInitializedAsync() => LoadAsync();
+ private async Task LoadAsync()
+ {
+  if (loading) return;
+  loading = true; error = null;
+  try { summary = await Service.GetDashboardAsync(); }
+  catch (Exception ex) { summary = new DashboardSummary(); error = ex.Message; }
+  finally { loading = false; }
+ }
+ private static string Money(decimal value) => $"{value:N2} ر.ي";
+}

@@ -119,7 +119,7 @@ public static class LocalArchive
             {
                 token.ThrowIfCancellationRequested();
                 var name=Path.GetFileName(file);
-                if(!new[]{"Invoice-","Invoices-","Cultivation-","Analytical-"}.Any(p=>name.StartsWith(p,StringComparison.Ordinal)))continue;
+                if(!new[]{"Invoice-","Invoices-","Cultivation-","Analytical-","Journal-"}.Any(p=>name.StartsWith(p,StringComparison.Ordinal)))continue;
                 var info=new FileInfo(file);var signature=(info.Length,info.LastWriteTimeUtc.Ticks);
                 if(SeenPdf.TryGetValue(file,out var seen)&&seen==signature)continue;
                 var bytes=await File.ReadAllBytesAsync(file,token);
@@ -159,7 +159,7 @@ public static class LocalArchive
             var b=new StringBuilder("<!doctype html><html dir='rtl' lang='ar'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>نسخة فاتورة</title><style>body{font:16px sans-serif;margin:20px;color:#344952}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ddd;padding:8px;text-align:right}h2{color:#806126}</style>");
             string money(decimal a)=>H(a.ToString("N2")+" — "+FarmSettlement.Words(a));
             void row(string label,string value)=>b.Append("<tr><th>").Append(H(label)).Append("</th><td>").Append(value).Append("</td></tr>");
-            b.Append("<h1>نسخة أرشيفية من فاتورة البيع</h1><p>لقطة للبيانات عند التصدير؛ ليست كشف تصفية شراكة أو سند قبض.</p><table>");
+            b.Append("<h1>عواد سوفت — Awad Soft · نسخة أرشيفية من فاتورة البيع</h1><p>لقطة للبيانات عند التصدير؛ ليست كشف تصفية شراكة أو سند قبض.</p><table>");
             row("رقم الفاتورة",H(i.InvoiceNumber));row("المزرعة",H(farm?.Name));
             row("العميل",H(customer?.Name??i.BuyerName));row("تاريخ البيع",H(i.InvoiceDate.ToString("yyyy/MM/dd")));
             row("حالة المستند",i.IsDeleted?"محذوف":i.Status==InvoiceStatus.Posted?"مرحلة":i.Status==InvoiceStatus.Draft?"مسودة":"ملغاة");
@@ -169,6 +169,7 @@ public static class LocalArchive
             foreach(var e in expenses)row((c.Find<DailyExpenseType>(e.ExpenseTypeId)?.Name??"")+" — "+e.Notes,money(e.Amount));
             b.Append("</table><h2>الملخص المالي والتحصيل</h2><table>");
             row("إجمالي إيرادات المبيعات",money(i.GrossAmount));row("المصروفات",money(i.TotalExpenses));row("الزكاة",money(i.ZakatAmount));
+            row("أساس الزكاة",ArabicNumbers.BasisLabel(i.ZakatAfterExpenses));row("النسبة",ArabicNumbers.Percent(i.ZakatPercent));
             row("صافي العائد قبل استرداد الخسائر",money(i.GrossAmount-i.TotalExpenses-i.ZakatAmount));
             row("المبلغ المحصل",money(i.AmountPaid));row("الذمم المدينة",money(i.AmountDue));
             b.Append("</table><h2>دفعات العميل المرتبطة</h2><table>");

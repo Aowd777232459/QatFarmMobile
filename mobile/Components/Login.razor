@@ -1,0 +1,69 @@
+@inject AppSession Session
+
+<div class="login-page">
+ <div class="login-card glass-card">
+  <div class="brand-mark-wrap">
+   <img class="brand-mark" src="images/mark.svg" alt="مزارع القات" />
+  </div>
+  <div class="login-brand-copy">
+   <h1>عواد سوفت — Awad Soft</h1><p>إدارة المزارع والمحاسبة</p>
+  </div>
+  <EditForm Model="model" OnValidSubmit="LoginAsync">
+   @if(first){
+    <p>إنشاء حساب مدير المزرعة</p>
+    <label>الاسم الكامل</label>
+    <InputText class="form-control" @bind-Value="name" />
+   }
+   <label>البريد الإلكتروني</label>
+   <InputText class="form-control" @bind-Value="model.Email" />
+   <label>كلمة المرور</label>
+   <InputText class="form-control" type="password" @bind-Value="model.Password" />
+   @if (!string.IsNullOrWhiteSpace(error))
+   {
+    <div class="alert danger">@error</div>
+   }
+   <button class="btn primary full login-submit" type="submit" disabled="@(busy||!ready)">@(busy ? "جارٍ الدخول..." : first?"إنشاء حساب المدير":"دخول")</button>
+  </EditForm>
+ </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback OnLoggedIn { get; set; }
+    private readonly LoginModel model = new();
+    private string? error;
+    private bool busy,first,ready;
+    private string name="";
+    protected override async Task OnInitializedAsync()
+    {
+        try{first=await Session.IsNewAsync();ready=true;}
+        catch(Exception ex){error=ex.Message;}
+    }
+
+    private async Task LoginAsync()
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+
+        try
+        {
+            if(first){await Session.RegisterOwnerAsync(name,model.Email,model.Password);first=false;}
+            var result = await Session.LoginAsync(model.Email, model.Password);
+            if (!result.Success)
+            {
+                error = result.Message;
+                return;
+            }
+
+            await OnLoggedIn.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = $"تعذر فتح الواجهة: {ex.Message}";
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

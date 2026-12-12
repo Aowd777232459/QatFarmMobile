@@ -12,7 +12,19 @@ public sealed class MobileDb
     private bool _initialized;
     private CancellationTokenSource? _archiveCancel;
     private Task? _archiveTask;
-    public string DatabasePath => Path.Combine(FileSystem.AppDataDirectory, "QatFarmMobile.db3");
+    public string DatabasePath {get;}=Path.Combine(FileSystem.AppDataDirectory, "QatFarmMobile.db3");
+
+    internal async Task ApplySyncAsync(Action<SQLiteConnection> apply)
+    {
+        await InitializeAsync();
+        await _gate.WaitAsync();
+        try
+        {
+            await SavePrivateAsync(_db!,"sync");
+            await _db!.RunInTransactionAsync(apply);
+        }
+        finally{_gate.Release();}
+    }
 
     public async Task<SQLiteAsyncConnection> GetAsync()
     {
@@ -26,39 +38,47 @@ public sealed class MobileDb
         try
         {
             if (_initialized) return;
-            _db ??= new SQLiteAsyncConnection(DatabasePath,
-                SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.Create | SQLiteOpenFlags.SharedCache);
-            await _db.EnableWriteAheadLoggingAsync();
-            await _db.CreateTablesAsync(CreateFlags.None,
+            await OpenLockedAsync();
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task OpenLockedAsync()
+    {
+        _db ??= new SQLiteAsyncConnection(DatabasePath,SQLiteOpenFlags.ReadWrite|SQLiteOpenFlags.Create|SQLiteOpenFlags.FullMutex);
+        var version=await _db.ExecuteScalarAsync<int>("PRAGMA user_version");
+        if(version>Integrity.Version)throw new InvalidDataException("يلزم إصدار أحدث من التطبيق.");
+        if(version<Integrity.Version && await _db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='AppUsers'")!=0)
+            await SavePrivateAsync(_db, "upgrade",false);
+        await _db.EnableWriteAheadLoggingAsync();
+        await PrepareAsync(_db);
+        _initialized=true;
+        StartArchive();
+    }
+
+    private void StartArchive()
+    {
+        _archiveCancel=new CancellationTokenSource();
+        _archiveTask=Task.WhenAll(LocalArchive.RunAsync(_db!,_archiveCancel.Token),AutoBackupAsync(_db!,_archiveCancel.Token));
+    }
+
+    private static async Task PrepareAsync(SQLiteAsyncConnection db)
+    {
+        await db.CreateTablesAsync(CreateFlags.None,
                 typeof(AppUser), typeof(Farm), typeof(Customer), typeof(Creditor),
                 typeof(CultivationExpenseType), typeof(CultivationExpense),
                 typeof(CultivationDebtPayment), typeof(QatType), typeof(DailyExpenseType),
                 typeof(SalesInvoice), typeof(SalesInvoiceItem), typeof(InvoiceExpense),
                 typeof(CustomerPayment), typeof(AuditLog), typeof(SystemSetting),
                 typeof(LedgerVoucher), typeof(FarmSettlementPolicy), typeof(FarmPartnerMovement));
-            await SeedAsync(_db);
-            await LocalArchive.InstallAsync(_db);
-            _archiveCancel = new CancellationTokenSource();
-            _archiveTask = LocalArchive.RunAsync(_db, _archiveCancel.Token);
-            _initialized = true;
-        }
-        finally { _gate.Release(); }
+        await db.ExecuteAsync("UPDATE SalesInvoices SET ZakatAfterExpenses=0 WHERE ZakatAfterExpenses IS NULL");
+        await SeedAsync(db);
+        await LocalArchive.InstallAsync(db);
+        await db.ExecuteAsync($"PRAGMA user_version={Integrity.Version}");
     }
 
     private static async Task SeedAsync(SQLiteAsyncConnection db)
     {
-        if (await db.Table<AppUser>().CountAsync() == 0)
-        {
-            var (hash, salt) = PasswordHasher.HashPassword("Qat@2026#ChangeMe");
-            await db.InsertAsync(new AppUser
-            {
-                FullName = "عبد الملك عواد",
-                Email = "abdulmalik.awad@qat.local",
-                PasswordHash = hash, PasswordSalt = salt,
-                Role = UserRole.Administrator, IsActive = true
-            });
-        }
-
         if (await db.Table<CultivationExpenseType>().CountAsync() == 0)
         {
             foreach (var name in new[] {"السقي","أجور العمال","السم الحديدي","السماد","المبيدات","النقل","الصيانة","أخرى"})
@@ -71,108 +91,164 @@ public sealed class MobileDb
                 await db.InsertAsync(new QatType { Name = name });
         }
 
-        if (await db.Table<DailyExpenseType>().CountAsync() == 0)
+        // Add missing categories on both fresh and existing installations.
+        var invoiceTypes = await db.Table<DailyExpenseType>().ToListAsync();
+        foreach (var name in new[] {"عمال","نقل","سقي","تغليف","عمولة","أخرى",
+            "السقي","أجور العمال","السماد","السماد الحديدي","السم الحديدي","المبيدات","الصيانة"})
         {
-            foreach (var name in new[] {"عمال","نقل","سقي","تغليف","عمولة","أخرى"})
+            if (!invoiceTypes.Any(x => x.Name == name))
                 await db.InsertAsync(new DailyExpenseType { Name = name });
         }
     }
 
-    public async Task CheckpointAsync()
+    private string Folder=>Path.Combine(Path.GetDirectoryName(DatabasePath)!,"snapshots");
+    public string BackupError {get;private set;}="";
+    public string[] Snapshots()=>Directory.Exists(Folder)
+        ? Directory.GetFiles(Folder,"*.db3").OrderByDescending(File.GetLastWriteTimeUtc).ToArray() : [];
+
+    private static async Task ValidateAsync(string path)
     {
-        var db = await GetAsync();
-        await db.ExecuteAsync("PRAGMA wal_checkpoint(FULL);");
+        using var db=new SQLiteConnection(path,SQLiteOpenFlags.ReadOnly|SQLiteOpenFlags.FullMutex);
+        await Task.Run(() => {Integrity.Schema(db); Integrity.Financial(db);});
+    }
+
+    private async Task<string> SavePrivateAsync(SQLiteAsyncConnection db,string reason,bool validate=true)
+    {
+        Directory.CreateDirectory(Folder);
+        var name=reason=="daily" ? $"daily-{DateTime.Now:yyyyMMdd}" : $"{reason}-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}";
+        var path=Path.Combine(Folder,name+".db3");
+        var tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try
+        {
+            await db.ExecuteAsync("VACUUM INTO ?",tmp);
+            if(validate)await ValidateAsync(tmp);
+            File.Move(tmp,path,true);
+            foreach(var old in Snapshots().Where(x=>Path.GetFileName(x).StartsWith(reason+"-")).Skip(reason=="daily"?7:3))
+                File.Delete(old);
+            return path;
+        }
+        finally {File.Delete(tmp);}
+    }
+
+    private async Task AutoBackupAsync(SQLiteAsyncConnection db,CancellationToken stop)
+    {
+        long previous=-1;
+        while(!stop.IsCancellationRequested)
+        {
+            try
+            {
+                var changes=await db.ExecuteScalarAsync<long>("SELECT total_changes()");
+                if(changes!=previous && await db.Table<AppUser>().CountAsync()>0)
+                {
+                    await SavePrivateAsync(db,"daily");
+                    previous=changes;
+                    BackupError="";
+                }
+            }
+            catch(Exception ex){BackupError=ex.Message;}
+            try{await Task.Delay(TimeSpan.FromMinutes(5),stop);}
+            catch(OperationCanceledException){break;}
+        }
     }
 
     public async Task<string> CreateBackupSnapshotAsync()
     {
-        var db=await GetAsync();
-        var path=Path.Combine(FileSystem.CacheDirectory,$"QatFarmBackup-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.db3");
-        await db.ExecuteAsync("VACUUM INTO ?",path);
-        await ValidateBackupAsync(path);
-        return path;
-    }
-
-    private static async Task ValidateBackupAsync(string path)
-    {
-        var check=new SQLiteAsyncConnection(path,SQLiteOpenFlags.ReadOnly);
+        await InitializeAsync();
+        await _gate.WaitAsync();
+        var path=Path.Combine(FileSystem.CacheDirectory,$"Awad-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.db3");
         try
         {
-            if(await check.ExecuteScalarAsync<string>("PRAGMA integrity_check")!="ok")
-                throw new InvalidDataException("ملف النسخة الاحتياطية تالف.");
-            foreach(var table in new[]{"AppUsers","Farms","Customers","Creditors","SalesInvoices","SalesInvoiceItems",
-                "InvoiceExpenses","CultivationExpenses","CustomerPayments","CultivationDebtPayments"})
-            {
-                if(await check.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",table)!=1)
-                    throw new InvalidDataException("النسخة لا تنتمي إلى قاعدة بيانات المزرعة المعتمدة: "+table);
-            }
-            if(await check.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM AppUsers WHERE Role=0 AND IsActive=1 AND IsDeleted=0")==0)
-                throw new InvalidDataException("النسخة لا تحتوي مديرًا نشطًا.");
+            await _db!.ExecuteAsync("VACUUM INTO ?",path);
+            await ValidateAsync(path);
+            return path;
         }
-        finally{await check.CloseAsync();}
+        catch {File.Delete(path);throw;}
+        finally {_gate.Release();}
+    }
+
+    public async Task CheckAsync()
+    {
+        var db=await GetAsync();
+        await db.RunInTransactionAsync(c=>{Integrity.Schema(c);Integrity.Financial(c);});
     }
 
     private async Task StopArchiveAsync()
     {
         _archiveCancel?.Cancel();
-        if(_archiveTask is not null)await _archiveTask;
-        _archiveCancel?.Dispose();_archiveCancel=null;_archiveTask=null;
+        if(_archiveTask!=null)await _archiveTask;
+        _archiveCancel?.Dispose();
+        _archiveCancel=null;
+        _archiveTask=null;
     }
 
-    private void RemoveSidecars()
+    // Migrate the untrusted copy in isolation. Only application-owned archive triggers
+    // are regenerated, never execute SQL programs from an imported database.
+    private static async Task StageAsync(string path)
     {
-        foreach(var suffix in new[]{"-wal","-shm","-journal"})
-            if(File.Exists(DatabasePath+suffix))File.Delete(DatabasePath+suffix);
+        var db=new SQLiteAsyncConnection(path,SQLiteOpenFlags.ReadWrite|SQLiteOpenFlags.FullMutex);
+        try
+        {
+            await db.ExecuteAsync("PRAGMA trusted_schema=OFF");
+            await db.RunInTransactionAsync(c=>{
+                Integrity.Schema(c);
+                if(c.ExecuteScalar<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='view' OR sql LIKE 'CREATE VIRTUAL TABLE%'")!=0)
+                    throw new InvalidDataException("ملف غير مدعوم.");
+                foreach(var item in c.Query<Trigger>("SELECT name AS Name FROM sqlite_master WHERE type='trigger'"))
+                {
+                    if(!item.Name.StartsWith("Archive_",StringComparison.Ordinal))throw new InvalidDataException("مشغّل غير معتمد في الملف.");
+                    c.Execute("DROP TRIGGER \""+item.Name.Replace("\"","\"\"")+"\"");
+                }
+            });
+            await PrepareAsync(db);
+            await db.RunInTransactionAsync(Integrity.Financial);
+            await db.ExecuteScalarAsync<string>("PRAGMA journal_mode=DELETE");
+        }
+        finally{await db.CloseAsync();}
     }
+    private sealed class Trigger { public string Name{get;set;}=""; }
 
     public async Task ReplaceDatabaseAsync(Stream source)
     {
         await InitializeAsync();
         var temp=DatabasePath+".import-"+Guid.NewGuid().ToString("N");
-        var previous=DatabasePath+".before-import-"+Guid.NewGuid().ToString("N");
-        bool replaced=false, savedPrevious=false;
         try
         {
-            await using(var output=File.Create(temp))await source.CopyToAsync(output);
-            await ValidateBackupAsync(temp);
+            await using(var output=File.Create(temp)){await source.CopyToAsync(output);output.Flush(true);}
+            await StageAsync(temp);
             await _gate.WaitAsync();
             try
             {
                 await StopArchiveAsync();
-                if(_db is null)throw new InvalidOperationException("تعذر فتح قاعدة البيانات الحالية.");
-                await _db.ExecuteAsync("VACUUM INTO ?",previous);
-                savedPrevious=true;
-                await _db.CloseAsync();_db=null;_initialized=false;
-                RemoveSidecars();
-                File.Move(temp,DatabasePath,true);
-                replaced=true;
-            }
-            finally{_gate.Release();}
-            await InitializeAsync();
-        }
-        catch
-        {
-            if(savedPrevious)
-            {
-                await _gate.WaitAsync();
                 try
                 {
-                    await StopArchiveAsync();
-                    if(_db is not null){await _db.CloseAsync();_db=null;}
+                    var previous=await SavePrivateAsync(_db!,"restore",false);
+                    if(await _db!.ExecuteScalarAsync<int>("PRAGMA wal_checkpoint(TRUNCATE)")!=0)
+                        throw new IOException("قاعدة البيانات مشغولة. أعد المحاولة بعد انتهاء الحفظ.");
+                    await _db.CloseAsync();
+                    _db=null;
                     _initialized=false;
-                    RemoveSidecars();
-                    File.Copy(previous,DatabasePath,true);
+                    foreach(var suffix in new[]{"-wal","-shm","-journal"})File.Delete(DatabasePath+suffix);
+                    File.Move(temp,DatabasePath,true);
+                    try {await OpenLockedAsync();}
+                    catch
+                    {
+                        if(_db!=null)await _db.CloseAsync();
+                        _db=null;
+                        File.Copy(previous,temp,true);
+                        foreach(var suffix in new[]{"-wal","-shm","-journal"})File.Delete(DatabasePath+suffix);
+                        File.Move(temp,DatabasePath,true);
+                        await OpenLockedAsync();
+                        throw;
+                    }
                 }
-                finally{_gate.Release();}
-                await InitializeAsync();
+                finally
+                {
+                    if(!_initialized)await OpenLockedAsync();
+                    else if(_archiveTask==null)StartArchive();
+                }
             }
-            else if(!replaced && _initialized && _archiveTask is null && _db is not null)
-            {
-                _archiveCancel=new CancellationTokenSource();
-                _archiveTask=LocalArchive.RunAsync(_db,_archiveCancel.Token);
-            }
-            throw;
+            finally{_gate.Release();}
         }
-        finally{if(File.Exists(temp))File.Delete(temp);}
+        finally {foreach(var suffix in new[]{"","-wal","-shm","-journal"})File.Delete(temp+suffix);}
     }
 }
