@@ -4,6 +4,8 @@ using QatFarm.Mobile.Data;
 
 namespace QatFarm.Mobile.Services;
 
+public sealed record RecoveryBackup(string Path,string Reason,DateTime SavedAt);
+
 public sealed class BackupService
 {
     private readonly MobileDb _db;
@@ -21,5 +23,33 @@ public sealed class BackupService
         await using var stream=await result.OpenReadAsync();
         await _db.ReplaceDatabaseAsync(stream);
         return true;
+    }
+
+    // These paths are listed without opening the inaccessible database. The
+    // recovery operation itself validates the backup and rejects a healthy DB.
+    public IReadOnlyList<RecoveryBackup> RecoverySnapshots()=>_db.Snapshots().Select(path=>new RecoveryBackup(
+        path,Path.GetFileName(path).Split('-')[0] switch
+        {
+            "sync"=>"قبل المزامنة",
+            "restore"=>"قبل الاستعادة",
+            "upgrade"=>"قبل التحديث",
+            _=>"نسخة تلقائية"
+        },File.GetLastWriteTime(path))).ToList();
+
+    public Task<FileResult?> PickRecoveryBackupAsync()=>FilePicker.Default.PickAsync(
+        new PickOptions{PickerTitle="اختر النسخة الاحتياطية لاستعادة فتح التطبيق"});
+
+    public async Task RecoverBackupAsync(FileResult file)
+    {
+        await using var stream=await file.OpenReadAsync();
+        await _db.RecoverDatabaseAsync(stream);
+    }
+
+    public async Task RecoverSnapshotAsync(string path)
+    {
+        if(!_db.Snapshots().Contains(path,StringComparer.Ordinal))
+            throw new InvalidOperationException("لم تعد النسخة المحددة متاحة. اختر نسخة أخرى.");
+        await using var stream=File.OpenRead(path);
+        await _db.RecoverDatabaseAsync(stream);
     }
 }

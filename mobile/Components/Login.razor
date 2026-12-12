@@ -1,4 +1,5 @@
 @inject AppSession Session
+@inject BackupService Backup
 
 <div class="login-page">
  <div class="login-card glass-card">
@@ -8,6 +9,44 @@
   <div class="login-brand-copy">
    <h1>عواد سوفت — Awad Soft</h1><p>إدارة المزارع والمحاسبة</p>
   </div>
+  @if(startupFailed)
+  {
+   <section aria-labelledby="startup-recovery-title">
+    <h2 id="startup-recovery-title">تعذّر فتح البيانات المحفوظة</h2>
+    <p class="alert danger" role="alert">@error</p>
+    <p>يمكنك إعادة المحاولة أو اختيار نسخة احتياطية موثوقة. إذا كانت البيانات من إصدار أحدث، حدّث التطبيق أولًا.</p>
+    <div class="actions">
+     <button type="button" class="btn" disabled="@busy" @onclick="RetryStartupAsync">إعادة محاولة فتح البيانات</button>
+     <button type="button" class="btn primary" disabled="@busy" @onclick="PickRecoveryAsync">اختيار ملف نسخة احتياطية</button>
+    </div>
+    @if(recoveryPoints.Count>0)
+    {
+     <label for="startup-recovery-snapshot">نسخ محفوظة على هذا الجوال</label>
+     <select id="startup-recovery-snapshot" class="form-control" disabled="@busy" @bind="recoverySnapshot" @bind:after="ChooseSnapshot">
+      <option value="">اختر نسخة محفوظة</option>
+      @foreach(var point in recoveryPoints)
+      {<option value="@point.Path">@point.Reason · @point.SavedAt.ToString("yyyy/MM/dd HH:mm:ss")</option>}
+     </select>
+    }
+    @if(snapshotError is not null){<p>@snapshotError</p>}
+    @if(recoveryFile is not null || recoverySnapshot!="")
+    {
+     <div class="alert">
+      <strong>النسخة المحددة: @RecoveryName</strong>
+      <p>تستبدل الاستعادة البيانات المتعذّر فتحها بمحتوى النسخة المحددة. سيحتفظ التطبيق بنسخة من الملف المتعذّر فتحه قبل الاستبدال.</p>
+      <p>بعد الاستعادة، ستحتاج إلى البريد وكلمة المرور لحساب موجود في النسخة الاحتياطية.</p>
+      <label><input type="checkbox" disabled="@busy" @bind="recoveryConfirmed" /> أؤكد استبدال البيانات المتعذّر فتحها بهذه النسخة.</label>
+      <div class="actions">
+       <button type="button" class="btn danger" disabled="@(busy||!recoveryConfirmed)" @onclick="RecoverAsync">@(busy?"جارٍ التحقق والاستعادة...":"تأكيد الاستعادة")</button>
+       <button type="button" class="btn ghost" disabled="@busy" @onclick="ClearRecoveryChoice">إلغاء الاختيار</button>
+      </div>
+     </div>
+    }
+   </section>
+  }
+  else
+  {
+  @if(notice is not null){<p class="alert success" role="status">@notice</p>}
   <EditForm Model="model" OnValidSubmit="LoginAsync">
    @if(first){
     <p>إنشاء حساب مدير المزرعة</p>
@@ -24,6 +63,7 @@
    }
    <button class="btn primary full login-submit" type="submit" disabled="@(busy||!ready)">@(busy ? "جارٍ الدخول..." : first?"إنشاء حساب المدير":"دخول")</button>
   </EditForm>
+  }
  </div>
 </div>
 
@@ -31,17 +71,83 @@
     [Parameter] public EventCallback OnLoggedIn { get; set; }
     private readonly LoginModel model = new();
     private string? error;
-    private bool busy,first,ready;
+    private string? notice,snapshotError;
+    private bool busy,first,ready,startupFailed,recoveryConfirmed;
     private string name="";
-    protected override async Task OnInitializedAsync()
+    private string recoverySnapshot="";
+    private Microsoft.Maui.Storage.FileResult? recoveryFile;
+    private IReadOnlyList<RecoveryBackup> recoveryPoints=[];
+    private string RecoveryName=>recoveryFile?.FileName??
+        recoveryPoints.Where(x=>x.Path==recoverySnapshot).Select(x=>$"{x.Reason} · {x.SavedAt:yyyy/MM/dd HH:mm:ss}").FirstOrDefault()??"نسخة محفوظة";
+
+    protected override Task OnInitializedAsync()=>PrepareLoginAsync();
+
+    private async Task PrepareLoginAsync()
     {
-        try{first=await Session.IsNewAsync();ready=true;}
-        catch(Exception ex){error=ex.Message;}
+        ready=false;error=null;snapshotError=null;
+        try
+        {
+            first=await Session.IsNewAsync();
+            ready=true;startupFailed=false;recoveryPoints=[];
+        }
+        catch(Exception ex)
+        {
+            first=false;startupFailed=true;
+            error=FailureMessage(ex,"لم يتمكن التطبيق من فتح بياناتك. أعد المحاولة، أو استعد نسخة احتياطية تم التحقق منها.");
+            try{recoveryPoints=Backup.RecoverySnapshots();}
+            catch{recoveryPoints=[];snapshotError="تعذّرت قراءة النسخ المحفوظة على هذا الجوال. يمكنك اختيار ملف نسخة احتياطية.";}
+        }
+    }
+
+    private static string FailureMessage(Exception ex,string fallback)=>
+        ex is InvalidDataException || ex is InvalidOperationException && ex.Message.Any(c=>c>='\u0600'&&c<='\u06ff')?ex.Message:fallback;
+
+    private void ClearRecoveryChoice(){recoverySnapshot="";recoveryFile=null;recoveryConfirmed=false;}
+    private void ChooseSnapshot(){recoveryFile=null;recoveryConfirmed=false;}
+
+    private async Task RetryStartupAsync()
+    {
+        if(busy)return;
+        busy=true;notice=null;ClearRecoveryChoice();
+        try{await PrepareLoginAsync();}
+        finally{busy=false;}
+    }
+
+    private async Task PickRecoveryAsync()
+    {
+        if(busy||!startupFailed)return;
+        busy=true;recoveryConfirmed=false;
+        try
+        {
+            var file=await Backup.PickRecoveryBackupAsync();
+            if(file is not null){recoveryFile=file;recoverySnapshot="";}
+        }
+        catch{error="تعذّر فتح الملف المختار. اختر ملف نسخة احتياطية متاحًا على الجوال.";}
+        finally{busy=false;}
+    }
+
+    private async Task RecoverAsync()
+    {
+        if(busy||!startupFailed||!recoveryConfirmed)return;
+        busy=true;notice=null;
+        try
+        {
+            if(recoveryFile is not null)await Backup.RecoverBackupAsync(recoveryFile);
+            else if(recoverySnapshot!="")await Backup.RecoverSnapshotAsync(recoverySnapshot);
+            else return;
+            Session.Logout();
+            model.Email="";model.Password="";name="";
+            ClearRecoveryChoice();
+            await PrepareLoginAsync();
+            if(ready)notice="اكتملت الاستعادة. سجّل الدخول باستخدام أحد الحسابات الموجودة في النسخة الاحتياطية.";
+        }
+        catch(Exception ex){error=FailureMessage(ex,"تعذّرت استعادة النسخة. تحقق من الملف واختر نسخة احتياطية أخرى.");}
+        finally{busy=false;recoveryConfirmed=false;}
     }
 
     private async Task LoginAsync()
     {
-        if (busy) return;
+        if (busy||!ready||startupFailed) return;
         busy = true;
         error = null;
 

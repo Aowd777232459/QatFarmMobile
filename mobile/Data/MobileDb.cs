@@ -10,6 +10,7 @@ public sealed class MobileDb
     private readonly SemaphoreSlim _gate = new(1, 1);
     private SQLiteAsyncConnection? _db;
     private bool _initialized;
+    private bool _requiresNewerVersion;
     private long _generation;
     private CancellationTokenSource? _archiveCancel;
     private Task? _archiveTask;
@@ -69,21 +70,31 @@ public sealed class MobileDb
 
     private async Task OpenLockedAsync()
     {
-        _db ??= new SQLiteAsyncConnection(DatabasePath,SQLiteOpenFlags.ReadWrite|SQLiteOpenFlags.Create|SQLiteOpenFlags.FullMutex);
-        var version=await _db.ExecuteScalarAsync<int>("PRAGMA user_version");
-        if(version>Integrity.Version)throw new InvalidDataException("يلزم إصدار أحدث من التطبيق.");
-        if(version<Integrity.Version && await _db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='AppUsers'")!=0)
-            await SavePrivateAsync(_db, "upgrade",false);
-        await _db.EnableWriteAheadLoggingAsync();
-        try {await PrepareAsync(_db);}
+        _requiresNewerVersion=false;
+        try
+        {
+            _db ??= new SQLiteAsyncConnection(DatabasePath,SQLiteOpenFlags.ReadWrite|SQLiteOpenFlags.Create|SQLiteOpenFlags.FullMutex);
+            var version=await _db.ExecuteScalarAsync<int>("PRAGMA user_version");
+            if(version>Integrity.Version)
+            {
+                _requiresNewerVersion=true;
+                throw new InvalidDataException("قاعدة البيانات أنشأها إصدار أحدث. ثبّت الإصدار الأحدث ولا تستبدلها بنسخة أقدم.");
+            }
+            if(version<Integrity.Version && await _db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='AppUsers'")!=0)
+                await SavePrivateAsync(_db, "upgrade",false);
+            await _db.EnableWriteAheadLoggingAsync();
+            await PrepareAsync(_db);
+            _initialized=true;
+            StartArchive();
+        }
         catch
         {
-            await _db.CloseAsync();
+            _initialized=false;
+            var failed=_db;
             _db=null;
+            if(failed!=null)await failed.CloseAsync();
             throw;
         }
-        _initialized=true;
-        StartArchive();
     }
 
     private void StartArchive()
@@ -243,6 +254,107 @@ public sealed class MobileDb
         finally{await db.CloseAsync();}
     }
     private sealed class Trigger { public string Name{get;set;}=""; }
+
+    private static readonly string[] DatabaseFiles=["","-wal","-shm","-journal"];
+
+    private static void CopyDurably(string source,string destination)
+    {
+        File.Copy(source,destination,false);
+        using var file=new FileStream(destination,FileMode.Open,FileAccess.Write,FileShare.Read);
+        file.Flush(true);
+    }
+
+    // A startup-only route for a database which cannot be initialized. A logged-out
+    // user cannot use this route to replace a healthy database or downgrade its schema.
+    public async Task RecoverDatabaseAsync(Stream source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var temporary=DatabasePath+".recovery-"+Guid.NewGuid().ToString("N");
+        string? damaged=null;
+        var retainDamaged=false;
+        var replaced=false;
+        try
+        {
+            await using(var output=File.Create(temporary)){await source.CopyToAsync(output);output.Flush(true);}
+            // Reject an invalid import before opening or changing the damaged files.
+            await StageAsync(temporary);
+            await _gate.WaitAsync();
+            try
+            {
+                if(_initialized)throw new InvalidOperationException("قاعدة البيانات سليمة. سجّل الدخول واستخدم الاستعادة من الإعدادات.");
+                foreach(var suffix in DatabaseFiles)
+                    if(Directory.Exists(DatabasePath+suffix))throw new IOException("مسار قاعدة البيانات غير صالح. لم تُستبدل الملفات.");
+                damaged=Path.Combine(Folder,$"damaged-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}");
+                Directory.CreateDirectory(damaged);
+                var preserved=new List<string>();
+                foreach(var suffix in DatabaseFiles)
+                    if(File.Exists(DatabasePath+suffix))
+                    {
+                        CopyDurably(DatabasePath+suffix,Path.Combine(damaged,Path.GetFileName(DatabasePath)+suffix));
+                        preserved.Add(suffix);
+                    }
+
+                void RestoreOriginalFiles()
+                {
+                    var rollback=DatabasePath+".rollback-"+Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        foreach(var suffix in preserved)
+                            CopyDurably(Path.Combine(damaged,Path.GetFileName(DatabasePath)+suffix),rollback+suffix);
+                        foreach(var suffix in DatabaseFiles)
+                        {
+                            if(preserved.Contains(suffix))File.Move(rollback+suffix,DatabasePath+suffix,true);
+                            else File.Delete(DatabasePath+suffix);
+                        }
+                    }
+                    finally{foreach(var suffix in DatabaseFiles)File.Delete(rollback+suffix);}
+                }
+
+                // Normal startup is the authority on eligibility. Preserve raw bytes
+                // first because SQLite may checkpoint or remove a sidecar while opening.
+                try {await OpenLockedAsync();}
+                catch
+                {
+                    if(_requiresNewerVersion)
+                    {
+                        retainDamaged=true;
+                        RestoreOriginalFiles();
+                        retainDamaged=false;
+                        throw new InvalidDataException("قاعدة البيانات أنشأها إصدار أحدث. استخدم الإصدار الأحدث؛ استعادة بدء التشغيل لا تسمح بالرجوع إلى مخطط أقدم.");
+                    }
+                    retainDamaged=true;
+                }
+                if(_initialized)throw new InvalidOperationException("نجح فتح قاعدة البيانات الحالية. سجّل الدخول واستخدم الاستعادة من الإعدادات.");
+
+                Interlocked.Increment(ref _generation);
+                try
+                {
+                    foreach(var suffix in DatabaseFiles.Where(s=>s.Length>0))File.Delete(DatabasePath+suffix);
+                    // Same-directory rename installs the already validated, durable
+                    // main file atomically. The damaged bundle is never consumed.
+                    File.Move(temporary,DatabasePath,true);
+                    await OpenLockedAsync();
+                    replaced=true;
+                }
+                catch
+                {
+                    var failed=_db;
+                    _db=null;
+                    _initialized=false;
+                    if(failed!=null)await failed.CloseAsync();
+                    RestoreOriginalFiles();
+                    throw;
+                }
+            }
+            finally{_gate.Release();}
+        }
+        finally
+        {
+            foreach(var suffix in DatabaseFiles)File.Delete(temporary+suffix);
+            if(damaged!=null && !retainDamaged)Directory.Delete(damaged,true);
+            if(replaced)Replaced?.Invoke();
+        }
+    }
 
     public async Task ReplaceDatabaseAsync(Stream source)
     {

@@ -53,10 +53,16 @@ jobs:
           set -eu
           tools="$ANDROID_HOME/build-tools/36.0.0"
           key="$RUNNER_TEMP/awad.keystore"
-          trap 'rm -f "$key"' EXIT
+          aligned="$RUNNER_TEMP/awad-aligned.apk"
+          trap 'rm -f "$key" "$aligned"' EXIT
+          if [ -z "$AWAD_KEYSTORE" ] || [ -z "$AWAD_PASSWORD" ]; then
+            echo "Configure the private release signing credentials in repository Actions secrets."
+            exit 1
+          fi
           printf '%s' "$AWAD_KEYSTORE" | base64 -d > "$key"
           apk="AwadSoft-3.1.1-arm64.apk"
-          "$tools/apksigner" sign --debuggable-apk-permitted false --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks "$key" --ks-key-alias qatfarm --ks-pass env:AWAD_PASSWORD --key-pass env:AWAD_PASSWORD --out "$apk" mobile/bin/Release/net10.0-android36.0/android-arm64/com.qatfarm.mobile.apk
+          "$tools/zipalign" -f -P 16 4 mobile/bin/Release/net10.0-android36.0/android-arm64/com.qatfarm.mobile.apk "$aligned"
+          "$tools/apksigner" sign --debuggable-apk-permitted false --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks "$key" --ks-key-alias qatfarm --ks-pass env:AWAD_PASSWORD --key-pass env:AWAD_PASSWORD --out "$apk" "$aligned"
           "$tools/apksigner" verify --print-certs "$apk" > cert.txt
           grep -i '88d8591ebce554712fd8aa53dcc470a17339ce0a9bfceeed8dce17a36086b2db' cert.txt
           "$tools/zipalign" -c -P 16 4 "$apk"

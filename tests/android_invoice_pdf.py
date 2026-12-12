@@ -29,6 +29,10 @@ REFERENCE = "QA_PDF_REFERENCE_" + "LONG0123456789_" * 18 + "END"
 adb = smoke.adb
 
 
+def progress(message):
+    print(message, flush=True)
+
+
 def live_tree():
     # A failed accessibility dump must never reuse an earlier screen snapshot.
     failure = None
@@ -58,6 +62,18 @@ def bounds(node):
     return tuple(map(int, values)) if len(values) == 4 else (0, 0, 0, 0)
 
 
+def scoped_nodes(nodes, section=None):
+    if section is None:
+        return list(enumerate(nodes))
+    start = next((i for i, node in enumerate(nodes) if matches(node, section)), None)
+    if start is None:
+        return []
+    end = next((i for i in range(start + 1, len(nodes))
+                if (nodes[i].get("text", "").startswith("الصنف رقم ") and not matches(nodes[i], section))
+                or matches(nodes[i], "إضافة نوعية قات أخرى", False)), len(nodes))
+    return list(enumerate(nodes))[start:end]
+
+
 class Ui:
     def __init__(self, output):
         self.output = output
@@ -76,20 +92,29 @@ class Ui:
         if right <= left or bottom <= top or node.get("enabled") == "false":
             return False
         y = (top + bottom) / 2
-        return 0 < y < self.height and (not form or self.height * .10 < y < self.height * .82)
+        return 0 < y < self.height and (not form or self.height * .16 < y < self.height * .82)
 
-    def find(self, label, exact=True, direction="down", timeout=75):
+    def find(self, label, exact=True, direction="down", timeout=75, clickable=False, section=None):
         deadline = time.monotonic() + timeout
         previous = None
         unchanged = 0
         current_direction = direction
         while time.monotonic() < deadline:
             root = live_tree()
+            nodes = list(root.iter("node"))
+            scoped = scoped_nodes(nodes, section)
             navigation = label in ("الرئيسية", "التربية", "فاتورة", "العملاء", "المزيد")
-            candidates = [n for n in root.iter("node") if matches(n, label, exact) and self.visible(n, form=not navigation)]
+            targets = [(i, n) for i, n in scoped if matches(n, label, exact) and (not clickable or n.get("clickable") == "true")]
+            candidates = [n for _, n in targets if self.visible(n, form=not navigation)]
             if candidates:
                 return min(candidates, key=lambda n: (n.get("clickable") != "true", bounds(n)[3] - bounds(n)[1]))
-            signature = tuple((n.get("text"), n.get("bounds")) for n in root.iter("node") if self.visible(n))
+            visible_indexes = [i for i, n in enumerate(nodes) if self.visible(n, form=True)]
+            if targets and visible_indexes:
+                if min(i for i, _ in targets) > max(visible_indexes):
+                    current_direction = "down"
+                elif max(i for i, _ in targets) < min(visible_indexes):
+                    current_direction = "up"
+            signature = tuple((n.get("text"), n.get("bounds")) for n in nodes if self.visible(n))
             unchanged = unchanged + 1 if signature == previous else 0
             previous = signature
             if unchanged >= 2:
@@ -102,6 +127,7 @@ class Ui:
         raise AssertionError(f"Android UI did not show {label!r}")
 
     def tap(self, label, exact=True, direction="down"):
+        progress(f"[UI] Tap {label}")
         adb("shell", "input", "tap", *smoke.location(self.find(label, exact, direction)))
 
     def section(self, title):
@@ -112,6 +138,7 @@ class Ui:
             self.swipe("down", min(.40, bounds(node)[1] / self.height - .22))
 
     def field(self, label, value, section=None):
+        progress(f"[UI] Fill {label}" + (f" ({section})" if section else ""))
         if not re.fullmatch(r"[A-Za-z0-9@._-]+", value):
             raise ValueError("This UI fixture intentionally types ASCII without shell metacharacters.")
         if section:
@@ -120,13 +147,13 @@ class Ui:
         while time.monotonic() < deadline:
             root = live_tree()
             nodes = list(root.iter("node"))
-            start = next((i for i, n in enumerate(nodes) if section and matches(n, section)), 0)
-            labels = [(i, n) for i, n in enumerate(nodes[start:], start)
-                      if matches(n, label) or (n.get("class") == "android.widget.EditText" and matches(n, label, False))]
+            scoped = scoped_nodes(nodes, section)
+            labels = [(i, n) for i, n in scoped if self.visible(n, form=True) and
+                      (matches(n, label) or (n.get("class") == "android.widget.EditText" and matches(n, label, False)))]
             for index, node in labels:
                 candidates = ([node] if node.get("class") == "android.widget.EditText" else [])
                 candidates += [n for n in node.iter("node") if n is not node and n.get("class") == "android.widget.EditText"]
-                following = next((n for n in nodes[index + 1:] if n.get("class") == "android.widget.EditText"), None)
+                following = next((n for i, n in scoped if i > index and n.get("class") == "android.widget.EditText"), None)
                 if following is not None:
                     candidates.append(following)
                 control = next((n for n in candidates if self.visible(n, form=True)), None)
@@ -148,10 +175,14 @@ class Ui:
             self.swipe("down", .25)
         raise AssertionError(f"No editable Android field for {label!r}")
 
-    def select(self, shown, option, section=None):
+    def select(self, label, option, section=None):
+        progress(f"[UI] Select {label}: {option}" + (f" ({section})" if section else ""))
         if section:
             self.section(section)
-        self.tap(shown)
+        # Chromium exposes a select as a clickable View named by its label,
+        # not by its displayed current option (observed on the API 35 runner).
+        node = self.find(label, clickable=True, section=section)
+        adb("shell", "input", "tap", *smoke.location(node))
         self.tap(option)
 
     def capture(self, name):
@@ -175,6 +206,7 @@ def require_emulator_root():
 
 
 def fixture(ui):
+    progress("[UI] Create the synthetic fixture owner")
     smoke.create_fixture_owner()
     ui.find("لوحة التحكم")
     ui.tap("المزيد")
@@ -192,12 +224,12 @@ def fixture(ui):
     ui.tap("المزارع")
     ui.tap("فاتورة جديدة")
     ui.find("فاتورة بيع جديدة")
-    ui.select("بدون حساب عميل", CUSTOMER)
-    ui.select("اختر الصنف", "أميال رقم واحد", "الصنف رقم 1")
+    ui.select("حساب العميل", CUSTOMER)
+    ui.select("الصنف", "أميال رقم واحد", "الصنف رقم 1")
     ui.field("عدد الحبات", "2", "الصنف رقم 1")
     ui.field("سعر الحبة (ريال)", "200", "الصنف رقم 1")
     ui.tap("إضافة نوعية قات أخرى", exact=False)
-    ui.select("اختر الصنف", "أميال مخضر", "الصنف رقم 2")
+    ui.select("الصنف", "أميال مخضر", "الصنف رقم 2")
     ui.field("عدد الحبات", "3", "الصنف رقم 2")
     ui.field("سعر الحبة (ريال)", "75", "الصنف رقم 2")
     ui.tap("＋ السقي")
@@ -209,6 +241,7 @@ def fixture(ui):
     ui.tap("حفظ واعتماد الفاتورة")
     ui.find("عدد الفواتير المعتمدة")
     ui.capture("saved-invoice")
+    progress("[UI] Multi-item invoice saved and register displayed")
 
 
 def pdf_files():
@@ -217,6 +250,7 @@ def pdf_files():
 
 
 def export_pdf(ui, label, prefix):
+    progress(f"[PDF] Generate {prefix} through the app share action")
     before = pdf_files()
     ui.tap(label, direction="up" if prefix == "Invoices-" else "down")
     deadline = time.monotonic() + 90
@@ -232,6 +266,7 @@ def export_pdf(ui, label, prefix):
             target = ui.output / "pdfs" / Path(created[0]).name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(adb("exec-out", "cat", created[0]))
+            progress(f"[PDF] Share sheet opened; copied {target.name}")
             adb("shell", "input", "keyevent", "KEYCODE_BACK")
             return target
         root = live_tree()
@@ -242,6 +277,7 @@ def export_pdf(ui, label, prefix):
 
 
 def verify_pdf(path, min_pages):
+    progress(f"[PDF] Verify Arabic content, totals, pagination and fonts: {path.name}")
     metadata = subprocess.check_output(["pdfinfo", str(path)], text=True)
     pages = int(re.search(r"^Pages:\s+(\d+)$", metadata, re.M).group(1))
     assert pages >= min_pages, f"Expected a paginated report, got {pages} pages"
@@ -262,6 +298,7 @@ def verify_pdf(path, min_pages):
 
 
 def verify_database(output):
+    progress("[DATA] Stop the emulator app and copy its committed fixture database")
     adb("shell", "am", "force-stop", APP)
     directory = output / "database"
     directory.mkdir(parents=True, exist_ok=True)
@@ -294,6 +331,7 @@ def verify_database(output):
             balances[credit] -= cents
         assert dict(balances) == {"110": 42500, "401": -62500, "101": 17500, "501": 2500, "503": 3000, "202": -3000}, dict(balances)
         assert sum(balances.values()) == 0
+        progress("[DATA] Invoice lines, totals and six ledger balances matched")
         return {"invoice_id": invoice["Id"], "invoice_number": invoice["InvoiceNumber"], "items": len(items), "balances_in_cents": dict(balances)}
 
 
@@ -307,11 +345,13 @@ def main():
         if shutil.which(binary) is None:
             raise RuntimeError(f"Missing prerequisite: {binary}")
     require_emulator_root()
+    progress("[SETUP] Root-capable emulator verified")
     args.output.mkdir(parents=True, exist_ok=True)
     ui = Ui(args.output)
     try:
         subprocess.run(["adb", "install", "-r", str(args.apk)], check=True, timeout=180)
         if args.reset:
+            progress("[SETUP] Clear this emulator's previous synthetic app data")
             adb("shell", "pm", "clear", APP)
         adb("shell", "monkey", "-p", APP, "1")
         fixture(ui)
