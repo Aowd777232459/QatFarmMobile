@@ -48,8 +48,95 @@ foreach(var input in new[]{"1,5","١٢٫٣٤٥","-50","1e3","", "999999999999999
 if(!FarmSettlement.TryReadAmount("٠",out var zero)||zero!=0)throw new Exception("Arabic zero");
 Console.WriteLine("Settlement and integrated ledger scenarios passed.");
 
+var outsider=Invoice(20,20000,0,0);
+outsider.FarmId=2;
+var dateBefore=Invoice(21,20000,0,0,-1);
+var unposted=Invoice(22,20000,0,0);
+unposted.Status=InvoiceStatus.Cancelled;
+var mixedPolicy=PartnerSettlement.Calculate(new[]{a,a with { Invoice=outsider },
+    a with { Invoice=dateBefore }, a with { Invoice=unposted }},Array.Empty<FarmPartnerMovement>(),p);
+Eq(mixedPolicy.Count,1,"partner statement rejects cross-farm and excluded invoice entries");
+var micro=new FarmPartnerMovement{Id=50,FarmId=1,Day=start,Kind="advance",Amount=.005m,FundingAccount="cash"};
+var microRepayment=new FarmPartnerMovement{Id=51,FarmId=1,Day=start,Kind="repayment",Amount=.005m,FundingAccount="cash"};
+var microEntries=PartnerSettlement.Calculate(Array.Empty<SettlementLine>(),new[]{micro,microRepayment},p);
+var microPostings=PartnerLedger.Build(microEntries,p);
+Eq(microEntries[0].Balance,-.01m,"historic fractional advance rounded per posting");
+Eq(microEntries[1].Balance,0,"historic fractional refund offsets with symmetric cents");
+Eq(microPostings[0].Cents,1,"round before posting");
+
+// Legacy capital records can have fractions smaller than a cent. Independently
+// reconcile the total asset, each funding source and partner control account.
+// The old implementation rounded each difference and could add or lose a cent.
+var capitalScenarios=0;
+foreach(var ownership in new[]{0m,1m,33.33m,50m,66.67m,99m,100m})
+for(var thousandths=1;thousandths<=25;thousandths++)
+for(var fundedThousandths=0;fundedThousandths<=thousandths;fundedThousandths++)
+{
+    var capitalPolicy=new FarmSettlementPolicy{FarmId=1,StartDate=start,OwnerPercent=ownership};
+    var capital=new FarmPartnerMovement{Id=1,FarmId=1,Day=start,Kind="capital",Amount=thousandths/1000m,PartnerFunded=fundedThousandths/1000m};
+    var statement=PartnerSettlement.Calculate([],new[]{capital},capitalPolicy);
+    var journal=PartnerLedger.Build(statement,capitalPolicy);
+    long netCredit(string code)=>journal.Sum(x=>(x.Credit==code?x.Cents:0)-(x.Debit==code?x.Cents:0));
+    var total=FarmSettlement.Money(capital.Amount);
+    var partnerFunding=FarmSettlement.Money(capital.PartnerFunded);
+    var partnerCapital=total-FarmSettlement.Money(total*ownership/100m);
+    Eq(netCredit("203"),statement.Single().Balance*100m,"fractional capital reconciles to partner statement");
+    Eq(-netCredit("120"),total*100m,"capital asset equals rounded total");
+    Eq(netCredit("301"),(total-partnerFunding)*100m,"owner funds residual of the same total");
+    Eq(netCredit("304"),partnerCapital*100m,"partner capital derived from rounded total");
+    Eq(Ledger.Accounts.Keys.Sum(netCredit),0,"capital trial balance");
+    capitalScenarios++;
+}
+Console.WriteLine($"PASS {capitalScenarios} fractional capital, ownership and funding scenarios.");
+if(!FarmSettlement.IntegerWords(long.MinValue).StartsWith("سالب ",StringComparison.Ordinal) ||
+   FarmSettlement.Words(1_000_000_000_000_000m).Any(char.IsDigit))
+    throw new Exception("Amounts must remain in Arabic words at the full supported range.");
+
+// Different fractional partnerships, loss positions and same-day sales. Supply
+// records out of order and independently check running balances in integer cents.
+var rng = new Random(310);
+for (int run = 0; run < 500; run++)
+{
+    long loss = rng.Next(500_000);
+    var policy = new FarmSettlementPolicy
+    {
+        FarmId = 1, StartDate = start, OpeningLoss = loss / 100m,
+        OwnerPercent = run switch { 0 => 0m, 1 => 100m, _ => rng.Next(10_001) / 100m },
+        ShareOfPartnerPercent = rng.Next(10_001) / 100m
+    };
+    var sales = Enumerable.Range(0,100).Select(i =>
+        Invoice(i+1, rng.Next(1,600_000)/100m, rng.Next(350_000)/100m, rng.Next(10_000)/100m, i/2)).ToArray();
+    var costs = Enumerable.Range(0,50).Select(i => new CultivationExpense
+    {
+        Id = i+1, FarmId = 1, ExpenseDate = start.AddDays(i), Amount = rng.Next(1,400_000)/100m
+    }).ToArray();
+    var actual = FarmSettlement.Calculate(sales.Reverse(),costs.Reverse(),policy);
+    Eq(actual.Count,sales.Length,"sale count");
+    for (int i = 0; i < sales.Length; i++)
+    {
+        if (i % 2 == 0) loss += (long)(costs[i/2].Amount * 100m);
+        var sale = sales[i];
+        var line = actual[i];
+        long net = (long)((sale.GrossAmount - sale.TotalExpenses - sale.ZakatAmount) * 100m);
+        long free = Math.Max(0, net-loss);
+        Eq(line.Invoice.Id,sale.Id,"chronological order");
+        Eq(line.Opening*100,loss,"loss before sale");
+        Eq(line.Recovery*100,Math.Min(Math.Max(net,0),loss),"recovery limit");
+        loss = Math.Max(0, loss-net);
+        Eq(line.Closing*100,loss,"loss carried");
+        Eq(line.Distributable*100,free,"distributable after recovery");
+        Eq((line.PrivateRight+line.HalfRight+line.PartnerRight)*100,free,"no rounding imbalance");
+        if (line.PrivateRight<0 || line.HalfRight<0 || line.PartnerRight<0)
+            throw new Exception("Negative allocation");
+    }
+    var statement = PartnerSettlement.Calculate(actual,[],policy);
+    var journal = PartnerLedger.Build(statement,policy);
+    Eq(journal.Sum(x => x.Credit=="203" ? x.Cents : 0L),statement.Last().Balance*100,"partner postings");
+}
+Console.WriteLine("PASS 50,000 sale settlements across 500 ownership and recovery scenarios.");
+
 namespace SQLite {
-[AttributeUsage(AttributeTargets.Class)] public sealed class TableAttribute(string name):Attribute {}
+[AttributeUsage(AttributeTargets.Class)] public sealed class TableAttribute(string name):Attribute { public string Name {get;}=name; }
 [AttributeUsage(AttributeTargets.Property)] public sealed class PrimaryKeyAttribute:Attribute {}
 [AttributeUsage(AttributeTargets.Property)] public sealed class AutoIncrementAttribute:Attribute {}
 [AttributeUsage(AttributeTargets.Property)] public sealed class IndexedAttribute:Attribute {}

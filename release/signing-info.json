@@ -1,0 +1,10 @@
+{
+  "application_id": "com.qatfarm.mobile",
+  "alias": "qatfarm",
+  "store_type": "PKCS12",
+  "certificate_sha256": "88d8591ebce554712fd8aa53dcc470a17339ce0a9bfceeed8dce17a36086b2db",
+  "created_at_utc": "2026-12-12T18:58:49.278332+00:00",
+  "new_install_required_for_legacy_signature": true,
+  "key_algorithm": "RSA-3072",
+  "validity_days": 10950
+}

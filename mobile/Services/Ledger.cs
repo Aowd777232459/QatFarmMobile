@@ -25,6 +25,10 @@ public sealed class LedgerVoucher
 
 public static class Ledger
 {
+    // Keep each entered amount well below the signed-cent and SQLite REAL limits.
+    // Running totals are checked separately so an overflow never becomes a balance.
+    public const decimal MaximumAmount = 9999999999999m;
+
     public static readonly IReadOnlyDictionary<string,string> Accounts = new Dictionary<string,string>
     {
         ["101"]="الصندوق", ["102"]="البنك", ["103"]="مقبوضات غير مفصلة",
@@ -53,8 +57,9 @@ public static class Ledger
       SELECT CreatedAt,'افتتاحي العميل '||Name,'110','301',ROUND(OpeningBalance*100) FROM Customers WHERE IsDeleted=0
       UNION ALL SELECT InvoiceDate,'فاتورة '||InvoiceNumber,'110','401',ROUND(GrossAmount*100) FROM invoices
       UNION ALL SELECT InvoiceDate,'قبض فاتورة '||InvoiceNumber,
-        CASE PaymentMethod WHEN 0 THEN '101' WHEN 1 THEN '102' ELSE '103' END,'110',
-        ROUND(AmountPaid*100)-COALESCE((SELECT SUM(minor) FROM receipts WHERE SalesInvoiceId=i.Id),0) FROM invoices i
+        CASE WHEN PaymentMethod=0 THEN '101' WHEN PaymentMethod=1 OR InitialCash IS NOT NULL THEN '102' ELSE '103' END,'110',
+        ROUND(AmountPaid*100)-COALESCE(ROUND(InitialCash*100),0)-COALESCE((SELECT SUM(minor) FROM receipts WHERE SalesInvoiceId=i.Id),0) FROM invoices i
+      UNION ALL SELECT InvoiceDate,'نقدي مختلط '||InvoiceNumber,'101','110',ROUND(InitialCash*100) FROM invoices WHERE InitialCash IS NOT NULL
       UNION ALL SELECT PaymentDate,'سند قبض '||Id,CASE PaymentMethod WHEN 1 THEN '102' WHEN 0 THEN '101' ELSE '103' END,'110',minor FROM receipts
       UNION ALL SELECT InvoiceDate,'مصروف بيع '||InvoiceNumber,'501','101',ROUND(TotalExpenses*100) FROM invoices
       UNION ALL SELECT InvoiceDate,'زكاة فاتورة '||InvoiceNumber,'503','202',ROUND(ZakatAmount*100) FROM invoices WHERE ZakatStatus<>2

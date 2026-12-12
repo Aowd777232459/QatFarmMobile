@@ -76,34 +76,8 @@ public static class FarmSettlement
         return result;
     }
 
-    public static string Words(decimal value)
-    {
-        var negative=value<0;
-        value=Math.Abs(Money(value));
-        if(value>=1000000000000000m) return value.ToString("N2");
-        var whole=(long)value;
-        var fraction=(int)((value-whole)*100);
-        return (negative?"سالب ":"")+IntegerWords(whole)+" ريال يمني"+
-            (fraction==0?"":" و"+IntegerWords(fraction)+" جزء من مائة ريال");
-    }
-    public static string IntegerWords(long n)
-    {
-        if(n==0)return "صفر";
-        if(n<0)return "سالب "+IntegerWords(-n);
-        string[] one=["","واحد","اثنان","ثلاثة","أربعة","خمسة","ستة","سبعة","ثمانية","تسعة","عشرة","أحد عشر","اثنا عشر","ثلاثة عشر","أربعة عشر","خمسة عشر","ستة عشر","سبعة عشر","ثمانية عشر","تسعة عشر"];
-        string[] tens=["","","عشرون","ثلاثون","أربعون","خمسون","ستون","سبعون","ثمانون","تسعون"];
-        string[] hundreds=["","مائة","مائتان","ثلاثمائة","أربعمائة","خمسمائة","ستمائة","سبعمائة","ثمانمائة","تسعمائة"];
-        if(n<20)return one[(int)n];
-        if(n<100)return n%10==0?tens[(int)(n/10)]:one[(int)(n%10)]+" و"+tens[(int)(n/10)];
-        if(n<1000)return hundreds[(int)(n/100)]+(n%100==0?"":" و"+IntegerWords(n%100));
-        (long size,string single,string dual,string plural)[] units=[
-            (1000000000000L,"تريليون","تريليونان","تريليونات"),
-            (1000000000L,"مليار","ملياران","مليارات"),(1000000L,"مليون","مليونان","ملايين"),(1000L,"ألف","ألفان","آلاف")];
-        foreach(var u in units)if(n>=u.size){
-            var q=n/u.size;var rest=n%u.size;
-            var part=q==1?u.single:q==2?u.dual:IntegerWords(q)+" "+(q>=3&&q<=10?u.plural:u.single);
-            return part+(rest==0?"":" و"+IntegerWords(rest));
-        }
-        return n.ToString();
-    }
+    // One converter is shared by invoices, settlement reports and the ledger.
+    // Decimal also handles long.MinValue without negating a signed integer.
+    public static string Words(decimal value) => ArabicNumbers.MoneyWords(value);
+    public static string IntegerWords(long value) => ArabicNumbers.Words((decimal)value);
 }

@@ -20,6 +20,7 @@ class LedgerTest(unittest.TestCase):
         INSERT INTO Customers VALUES(1,'A',-10,0);
         INSERT INTO SalesInvoices VALUES(1,'S1',2,1000,500,0,10,50,1,5,0,1),
           (2,'void',2,10000,555,0,99,500,0,NULL,0,2);
+        ALTER TABLE SalesInvoices ADD COLUMN InitialCash REAL;
         INSERT INTO CustomerPayments VALUES(1,3,200,1,1,0),(2,4,20,0,NULL,0);
         INSERT INTO CultivationExpenses VALUES(1,2,100,60,0);
         INSERT INTO CultivationDebtPayments VALUES(1,4,40,1,1,0);

@@ -1,0 +1,77 @@
+@page "/sync"
+@using System.Net
+@using System.Net.NetworkInformation
+@implements IDisposable
+@inject AppSession Session
+@inject QatFarm.Mobile.Data.MobileDb Database
+
+<h1>@Theme.Title("Sync")</h1>
+@if(Session.IsAdmin)
+{
+ <div class="panel">
+  <h2>اتصال مباشر ومشفّر</h2>
+  <p>صل الهاتفين بالشبكة المحلية نفسها. ابدأ الإرسال من الهاتف الذي يحمل أحدث البيانات، وافتح الاستلام على الآخر. أبقِ الصفحتين مفتوحتين.</p>
+  <p>تشمل المزامنة المزارع والفواتير والحسابات والتصفية، وتبقى حسابات الدخول خاصة بكل جهاز. تحفظ نسخة قبل الاستلام وتتوقف العملية عند اختلاف التعديلات على الهاتفين.</p>
+  <p>سجّل العمليات على هاتف واحد بين عمليتي المزامنة. إذا عُدّلت البيانات على الهاتفين، تُحفظ النسختان ويظهر تعارض يحتاج مراجعة قبل المتابعة.</p>
+  <label>عنوان هذا الجهاز</label>
+  <select class="form-control" disabled="@busy" @bind="local">
+   @foreach(var address in addresses){<option>@address</option>}
+  </select>
+  @if(addresses.Length==0){<p>لم نجد شبكة محلية. تحقق من اتصال Wi-Fi وأعد فتح الصفحة.</p>}
+  <button class="btn primary" disabled="@(busy||local.Length==0)" @onclick="()=>Start(true)">إرسال بيانات هذا الهاتف</button>
+  @if(busy && sending){
+   <p>أدخل العنوان والرمز في الهاتف المستلم خلال ثلاث دقائق. الرمز خاص بهذه المرة فقط.</p>
+   <strong dir="ltr">@local</strong>
+   <p class="pair" dir="ltr">@string.Join(" ",code.Chunk(4).Select(x=>new string(x)))</p>
+  }
+ </div>
+ <div class="panel">
+  <h2>استلام البيانات</h2>
+  <label>عنوان الهاتف المرسل<input class="form-control" dir="ltr" disabled="@busy" @bind="host" placeholder="192.168.1.10"/></label>
+  <label>رمز الربط<input class="form-control" dir="ltr" disabled="@busy" @bind="secret" maxlength="32" autocomplete="off" /></label>
+  <button class="btn" disabled="@busy" @onclick="()=>Start(false)">استلام ومطابقة السجلات</button>
+  @if(busy){<button class="btn danger" @onclick="()=>cancel?.Cancel()">إلغاء الاتصال</button>}
+  <p role="status">@status</p>
+ </div>
+}
+else{<p>هذه الخدمة للمدير فقط.</p>}
+@code {
+ private static bool Local(IPAddress ip)=>ip.GetAddressBytes() is [10,_,_,_] or [192,168,_,_] or [172,>=16 and <=31,_,_] or [169,254,_,_];
+ private string[] addresses=[];
+ private string local="",host="",secret="",code="",status="";
+ private bool busy,sending;
+ private CancellationTokenSource? cancel;
+ protected override void OnInitialized()
+ {
+    if(!Session.IsAdmin)return;
+    addresses=NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up)
+      .SelectMany(n=>n.GetIPProperties().UnicastAddresses).Select(x=>x.Address).Where(Local).Select(x=>x.ToString()).Distinct().ToArray();
+    local=addresses.FirstOrDefault()??"";
+ }
+ private async Task Start(bool send)
+ {
+    if(!Session.IsAdmin||busy)return;
+    if(!IPAddress.TryParse(send?local:host.Trim(),out var ip)||!Local(ip)){status="أدخل عنوان الشبكة المحلية.";return;}
+    busy=true;sending=send;
+    cancel=new(TimeSpan.FromMinutes(3));
+    try{
+        status=send?"بانتظار اتصال المستلم…":"جاري التحقق والاستلام…";
+        if(send)
+        {
+            code=PhoneSync.NewCode();
+            await PhoneSync.SendAsync(Database,Session,ip,code,cancel.Token);
+            status="أكد الهاتف الآخر استلام البيانات ومطابقتها ماليًا.";
+        }
+        else
+        {
+            var result=await PhoneSync.ReceiveAsync(Database,Session,ip,secret.Trim(),cancel.Token);
+            status=result.ConfirmationSent?"تم استلام البيانات وحفظها ومطابقتها ماليًا.":
+                "تم حفظ البيانات ومطابقتها على هذا الهاتف، لكن انقطع الاتصال قبل تأكيدها للمرسل. يمكن إعادة المزامنة بأمان.";
+        }
+    }catch(OperationCanceledException){status="انتهت مهلة الاتصال أو أُلغي الطلب.";}
+    catch(InvalidDataException ex){status=ex.Message;}
+    catch(Exception){status="لم نتلقَّ تأكيد المزامنة. تحقق من الشبكة والعنوان وابدأ برمز جديد.";}
+    finally{secret=code="";busy=false;cancel.Dispose();cancel=null;}
+ }
+ public void Dispose()=>cancel?.Cancel();
+}
