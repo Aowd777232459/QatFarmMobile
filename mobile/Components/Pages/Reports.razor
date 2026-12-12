@@ -15,7 +15,9 @@
 {
  <div class="stat-grid">
   <div class="stat-card"><span>المبيعات</span><strong>@ArabicNumbers.Money(summary.GrossSales)</strong></div>
-  <div class="stat-card"><span>المحصّل</span><strong>@ArabicNumbers.Money(summary.CollectedSales)</strong></div>
+  <div class="stat-card"><span>المقبوض خلال السنة حسب تاريخ التحصيل</span><strong>@ArabicNumbers.Money(summary.CollectedDuringYear)</strong></div>
+  @if(summary.CollectionIssues.Count>0){<p class="alert danger">تحتاج المقبوضات إلى مطابقة فواتير @string.Join("، ",summary.CollectionIssues)</p>}
+  <div class="stat-card"><span>المحصّل حتى الآن من فواتير السنة</span><strong>@ArabicNumbers.Money(summary.CollectedSales)</strong></div>
   <div class="stat-card"><span>مصروفات فواتير البيع</span><strong>@ArabicNumbers.Money(summary.InvoiceExpenses)</strong></div>
   <div class="stat-card"><span>الزكاة</span><strong>@ArabicNumbers.Money(summary.Zakat)</strong></div>
   <div class="stat-card"><span>خسائر التربية</span><strong>@ArabicNumbers.Money(summary.CultivationExpenses)</strong></div>

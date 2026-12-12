@@ -48,6 +48,22 @@ foreach(var input in new[]{"1,5","١٢٫٣٤٥","-50","1e3","", "999999999999999
 if(!FarmSettlement.TryReadAmount("٠",out var zero)||zero!=0)throw new Exception("Arabic zero");
 Console.WriteLine("Settlement and integrated ledger scenarios passed.");
 
+var outsider=Invoice(20,20000,0,0);
+outsider.FarmId=2;
+var dateBefore=Invoice(21,20000,0,0,-1);
+var unposted=Invoice(22,20000,0,0);
+unposted.Status=InvoiceStatus.Cancelled;
+var mixedPolicy=PartnerSettlement.Calculate(new[]{a,a with { Invoice=outsider },
+    a with { Invoice=dateBefore }, a with { Invoice=unposted }},Array.Empty<FarmPartnerMovement>(),p);
+Eq(mixedPolicy.Count,1,"partner statement rejects cross-farm and excluded invoice entries");
+var micro=new FarmPartnerMovement{Id=50,FarmId=1,Day=start,Kind="advance",Amount=.005m,FundingAccount="cash"};
+var microRepayment=new FarmPartnerMovement{Id=51,FarmId=1,Day=start,Kind="repayment",Amount=.005m,FundingAccount="cash"};
+var microEntries=PartnerSettlement.Calculate(Array.Empty<SettlementLine>(),new[]{micro,microRepayment},p);
+var microPostings=PartnerLedger.Build(microEntries,p);
+Eq(microEntries[0].Balance,-.01m,"historic fractional advance rounded per posting");
+Eq(microEntries[1].Balance,0,"historic fractional refund offsets with symmetric cents");
+Eq(microPostings[0].Cents,1,"round before posting");
+
 // Different fractional partnerships, loss positions and same-day sales. Supply
 // records out of order and independently check running balances in integer cents.
 var rng = new Random(310);

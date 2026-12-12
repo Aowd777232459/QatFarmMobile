@@ -59,6 +59,13 @@ decimal Net(string code)=>gl.Balances.Where(b=>b.Code==code).Sum(b=>b.EndDr-b.En
 Assert(Net("101")==60-50-20-24-10 && Net("102")==190 && Net("110")==250 && Net("202")==0 && Net("203")==-66.5m,"account reconciliation");
 var summary=await service.GetAnnualFinanceSummaryAsync(farm.Id,day.Year);
 Assert(summary.SafeDistributableProfit<=306,"yearly loss recovery");
+Assert(summary.CollectedDuringYear==250 && summary.CollectedSales==250 && summary.CollectionIssues.Count==0,"dated collections");
+var original = details.Invoice;
+original.InvoiceDate=day.AddYears(-1);
+var priorSale = AnalyticalCollections.Build([original],await service.InvoiceReceiptsAsync(id),farm.Id,day.AddYears(-1),day.AddDays(-1));
+var newReceipt = AnalyticalCollections.Build([original],await service.InvoiceReceiptsAsync(id),farm.Id,day,day);
+Assert(priorSale.Total==200 && newReceipt.Total==50,"previous period receipt double count");
+Console.WriteLine("PASS earlier invoice, later collection and year cutoff");
 Console.WriteLine("PASS atomic invoices, archive, mixed receipts, collection, zakat, settlement and ledger");
 var snapshot=await store.CreateBackupSnapshotAsync();
 await Reject(()=>store.ReplaceDatabaseAsync(new MemoryStream([1,2,3])));

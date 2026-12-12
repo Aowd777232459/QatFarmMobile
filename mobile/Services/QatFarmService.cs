@@ -662,6 +662,18 @@ public sealed class QatFarmService
         };
     }
 
+    public async Task<AnalyticalCollectionReport> CollectionsAsync(long farmId,DateTime from,DateTime to)
+    {
+        var db=await DbAsync();
+        AnalyticalCollectionReport? report=null;
+        await db.RunInTransactionAsync(c=>{
+            var invoices=c.Table<SalesInvoice>().Where(x=>x.FarmId==farmId).ToList();
+            var receipts=c.Query<CustomerPayment>("SELECT p.* FROM CustomerPayments p JOIN SalesInvoices i ON p.SalesInvoiceId=i.Id WHERE i.FarmId=?",farmId);
+            report=AnalyticalCollections.Build(invoices,receipts,farmId,from,to);
+        });
+        return report!;
+    }
+
     public async Task<AnnualFinanceSummary> GetAnnualFinanceSummaryAsync(long farmId, int year)
     {
         var db = await DbAsync();
@@ -677,6 +689,7 @@ public sealed class QatFarmService
 
         var gross = invoices.Sum(x => x.GrossAmount);
         var collected = invoices.Sum(x => x.AmountPaid);
+        var dated = await CollectionsAsync(farmId,from,to.AddDays(-1));
         var invoiceExpenses = invoices.Sum(x => x.TotalExpenses);
         var zakat = invoices.Sum(x => x.ZakatAmount);
         var cultivationTotal = cultivation.Sum(x => x.Amount);
@@ -699,6 +712,7 @@ public sealed class QatFarmService
         return new AnnualFinanceSummary
         {
             FarmName = farm.Name, Year = year, GrossSales = gross, CollectedSales = collected,
+            CollectedDuringYear = dated.Total, CollectionIssues = dated.UnreconciledInvoices,
             InvoiceExpenses = invoiceExpenses, Zakat = zakat, CultivationExpenses = cultivationTotal,
             CultivationDebtOutstanding = cultivationDebt, AccountingProfit = accounting,
             SafeDistributableProfit = safe

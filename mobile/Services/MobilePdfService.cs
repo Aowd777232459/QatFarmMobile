@@ -46,7 +46,9 @@ public sealed class MobilePdfService
         writer.Section("الملخص السنوي");
         writer.NumberValue("عدد الفواتير", rows.Count(x => x.Invoice.Status == InvoiceStatus.Posted), true);
         writer.NumberValue("إجمالي المبيعات", summary.GrossSales);
-        writer.NumberValue("المبيعات المحصلة", summary.CollectedSales);
+        writer.NumberValue("المحصّل حتى الآن من فواتير السنة", summary.CollectedSales);
+        writer.NumberValue("المقبوض خلال السنة حسب تاريخ التحصيل",summary.CollectedDuringYear);
+        if(summary.CollectionIssues.Count>0)writer.Paragraph("تحتاج المقبوضات إلى مطابقة فواتير "+string.Join("، ",summary.CollectionIssues));
         writer.NumberValue("مصروفات الفواتير", summary.InvoiceExpenses);
         writer.NumberValue("الزكاة", summary.Zakat);
         writer.NumberValue("الربح المحاسبي", summary.AccountingProfit);
@@ -194,7 +196,9 @@ public sealed class MobilePdfService
         writer.Title($"تقرير خسائر التربية — {summary.FarmName} — {year}");
         writer.Section("الملخص");
         writer.NumberValue("إجمالي المبيعات", summary.GrossSales);
-        writer.NumberValue("المبيعات المحصلة", summary.CollectedSales);
+        writer.NumberValue("المحصّل حتى الآن من فواتير السنة", summary.CollectedSales);
+        writer.NumberValue("المقبوض خلال السنة حسب تاريخ التحصيل",summary.CollectedDuringYear);
+        if(summary.CollectionIssues.Count>0)writer.Paragraph("تحتاج المقبوضات إلى مطابقة فواتير "+string.Join("، ",summary.CollectionIssues));
         writer.NumberValue("خسائر التربية", summary.CultivationExpenses);
         writer.NumberValue("ديون التربية المتبقية", summary.CultivationDebtOutstanding);
         writer.NumberValue("الربح المحاسبي", summary.AccountingProfit);

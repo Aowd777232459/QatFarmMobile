@@ -67,6 +67,12 @@ public static class AnalyticalPdf
             Amount("استحقاق الملكية الخاصة",rows.Sum(x=>x.PrivateRight));
             Amount("استحقاق حق المناصفة",rows.Sum(x=>x.HalfRight));
             Amount("استحقاق الشريك قبل المقاصة",rows.Sum(x=>x.PartnerRight));
+            var receipts=await service.CollectionsAsync(policy.FarmId,from,to);
+            Line("تحصيل الفواتير حسب تاريخ القبض",true);
+            Amount("إجمالي المقبوض في الفترة",receipts.Total);
+            if(receipts.UnreconciledInvoices.Count>0)Line("تحتاج المقبوضات إلى مطابقة فواتير "+string.Join("، ",receipts.UnreconciledInvoices));
+            foreach(var receipt in receipts.Items)
+                Line($"{receipt.Day:yyyy/MM/dd} · {receipt.InvoiceNumber} · {receipt.Reference} · {ArabicNumbers.Money(receipt.Amount)}");
         }
         foreach(var row in rows){
             if(!single)NewPage();

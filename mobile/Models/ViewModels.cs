@@ -81,6 +81,8 @@ public sealed class AnnualFinanceSummary
     public int Year { get; set; }
     public decimal GrossSales { get; set; }
     public decimal CollectedSales { get; set; }
+    public decimal CollectedDuringYear { get; set; }
+    public IReadOnlyList<string> CollectionIssues { get; set; } = [];
     public decimal InvoiceExpenses { get; set; }
     public decimal Zakat { get; set; }
     public decimal CultivationExpenses { get; set; }

@@ -82,6 +82,8 @@ else
         <h2>ملخص الفترة @from.ToString("yyyy/MM/dd") — @to.ToString("yyyy/MM/dd")</h2>
         <div class="stat-grid">
             <div class="stat-card"><span>إجمالي إيرادات المبيعات</span><strong>@M(rows.Sum(x=>x.Invoice.GrossAmount))</strong></div>
+            <div class="stat-card"><span>المقبوض خلال الفترة حسب تاريخ التحصيل</span><strong>@M(collections.Total)</strong></div>
+            @if(collections.UnreconciledInvoices.Count>0){<p class="alert danger">تحتاج المقبوضات إلى مطابقة فواتير @string.Join("، ",collections.UnreconciledInvoices)</p>}
             <div class="stat-card"><span>خسائر مستردة</span><strong>@M(rows.Sum(x=>x.Recovery))</strong></div>
             <div class="stat-card"><span>خسائر مرحلة</span><strong>@M(closing)</strong></div>
             <div class="stat-card"><span>صافي العائد القابل للتوزيع</span><strong>@M(rows.Sum(x=>x.Distributable))</strong></div>
@@ -124,6 +126,7 @@ else
     private FarmSettlementPolicy? policy;
     private DateTime startDate=DateTime.Today,anchor=DateTime.Today,endDate=DateTime.Today,from,to;
     private string ownerText="100",shareText="0";
+    private AnalyticalCollectionReport collections=new([],[]);
     private decimal own=>FarmSettlement.ReadAmountOrInvalid(ownerText);
     private decimal share=>FarmSettlement.ReadAmountOrInvalid(shareText);
     private decimal opening,newLoss,closing,partnerOpening,partnerClosing;
@@ -199,6 +202,7 @@ else
             var db=await Database.GetAsync();
             var invoices=(await db.Table<SalesInvoice>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.Status==InvoiceStatus.Posted&&x.InvoiceDate.Date>=policy.StartDate.Date&&x.InvoiceDate.Date<=to).ToList();
             var costs=(await db.Table<CultivationExpense>().ToListAsync()).Where(x=>x.FarmId==farmId&&!x.IsDeleted&&x.ExpenseDate.Date>=policy.StartDate.Date&&x.ExpenseDate.Date<=to).ToList();
+            collections=await Service.CollectionsAsync(farmId,from,to);
             var all=FarmSettlement.Calculate(invoices,costs,policy);
             rows=all.Where(x=>x.Invoice.InvoiceDate.Date>=from).ToList();
             decimal lossOnInvoice(SettlementLine x)=>x.AddedLoss;
