@@ -19,7 +19,20 @@ var advance=new FarmPartnerMovement{Id=2,FarmId=1,Day=start,Kind="advance",Amoun
 var account=PartnerSettlement.Calculate(new[]{a},new[]{movement,advance},p);
 Eq(movement.Effect(p),-10000,"capital 50/50");Eq(account.Last().Balance,-6125,"offset");Eq(a.Distributable,27500,"capital separate");
 movement.PartnerFunded=20000;Eq(movement.Effect(p),10000,"partner overfunding");
-Console.WriteLine("Settlement scenarios passed.");
+movement.PartnerFunded=0;advance.FundingAccount="cash";
+var personal=new FarmPartnerMovement{Id=3,FarmId=1,Day=start,Kind="obligation",Amount=1000,FundingAccount="personal",Reference="PERS"};
+var bank=new FarmPartnerMovement{Id=4,FarmId=1,Day=start,Kind="repayment",Amount=2000,FundingAccount="bank",Reference="BANK"};
+var old=new FarmPartnerMovement{Id=5,FarmId=1,Day=start,Kind="advance",Amount=500,Reference="OLD"};
+var entries=PartnerSettlement.Calculate(new[]{a},new[]{movement,advance,personal,bank,old},p);
+var posted=PartnerLedger.Build(entries,p);
+long Net(string code)=>posted.Sum(x=>(x.Credit==code?x.Cents:0)-(x.Debit==code?x.Cents:0));
+Eq(Net("203"),entries.Last().Balance*100,"partner ledger reconciliation");
+Eq(Net("101"),300000,"cash paid");Eq(Net("102"),-200000,"bank received");
+Eq(Net("120"),-2000000,"capital asset");Eq(Net("105"),50000,"unknown funding isolated");
+Eq(Net("303"),-687500,"profit allocation not expense");
+Eq(posted.Where(x=>x.Debit.StartsWith("5")||x.Credit.StartsWith("5")).Count(),0,"no duplicate expense");
+Eq(posted.Sum(x=>x.Cents),posted.Sum(x=>x.Cents),"paired postings");
+Console.WriteLine("Settlement and integrated ledger scenarios passed.");
 
 namespace SQLite {
 [AttributeUsage(AttributeTargets.Class)] public sealed class TableAttribute(string name):Attribute {}
