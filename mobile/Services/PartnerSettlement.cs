@@ -14,6 +14,7 @@ public sealed class FarmPartnerMovement
     public string Memo { get; set; }="";
     public string Reference { get; set; }="";
     public string FundingSource { get; set; }="";
+    public string FundingAccount { get; set; }="";
     public long UserId { get; set; }
     public decimal Effect(FarmSettlementPolicy p) => Kind switch
     {
