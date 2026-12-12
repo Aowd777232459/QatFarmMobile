@@ -1,0 +1,41 @@
+@page "/settings"
+@inject BackupService Backup
+@inject AppSession Session
+@inject NavigationManager Navigation
+<h1>الإعدادات والنسخ الاحتياطي</h1>
+@if(Session.IsAdmin)
+{
+ <div class="panel">
+  <h2>نسخة احتياطية محلية</h2>
+  <p>النسخة تشمل الحسابات والفواتير وإعدادات التصفية. احفظها في مكان آمن؛ تحتوي بيانات حساسة.</p>
+  <div class="actions">
+   <button class="btn primary" disabled="@busy" @onclick="ExportAsync">إنشاء ومشاركة نسخة</button>
+   <button class="btn danger" disabled="@busy" @onclick="()=>confirm=true">استعادة نسخة</button>
+  </div>
+  @if(confirm){
+    <p>الاستعادة تستبدل البيانات الحالية. يحتفظ التطبيق بلقطة سابقة محلية للرجوع عند الفشل. هل تريد اختيار ملف الاستعادة؟</p>
+    <button class="btn danger" disabled="@busy" @onclick="RestoreAsync">تأكيد واختيار الملف</button>
+    <button class="btn ghost" disabled="@busy" @onclick="()=>confirm=false">إلغاء</button>
+  }
+  <a href="/local-archive">الأرشيف المحلي والملفات المقروءة</a>
+  @if(!string.IsNullOrEmpty(message)){<div class="alert @(ok?"success":"danger")">@message</div>}
+ </div>
+}
+<div class="panel">
+ <h2>معلومات التطبيق</h2>
+ <div class="setting-row"><span>الإصدار</span><strong>1.5.0</strong></div>
+ <div class="actions"><a class="btn ghost" href="/privacy">سياسة الخصوصية</a></div>
+</div>
+@code {
+ private string? message; private bool ok,busy,confirm;
+ private async Task ExportAsync(){
+  if(busy||!Session.IsAdmin)return;busy=true;
+  try{await Backup.ShareBackupAsync();ok=true;message="تم إنشاء النسخة وفتح المشاركة.";}
+  catch(Exception ex){ok=false;message=ex.Message;}finally{busy=false;}
+ }
+ private async Task RestoreAsync(){
+  if(busy||!Session.IsAdmin||!confirm)return;busy=true;
+  try{if(await Backup.RestoreBackupAsync()){Session.Logout();Navigation.NavigateTo("/");}else message="لم يتم اختيار ملف.";}
+  catch(Exception ex){ok=false;message=ex.Message;}finally{busy=false;confirm=false;}
+ }
+}
