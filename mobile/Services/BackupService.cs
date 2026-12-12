@@ -7,12 +7,13 @@ namespace QatFarm.Mobile.Services;
 public sealed class BackupService
 {
     private readonly MobileDb _db;
+    public string LastRestoreWarning => _db.RestoreWarning;
     public BackupService(MobileDb db) => _db=db;
     public Task<string> CreateBackupAsync()=>_db.CreateBackupSnapshotAsync();
     public async Task ShareBackupAsync()
     {
         var path=await CreateBackupAsync();
-        await Share.Default.RequestAsync(new ShareFileRequest{Title="نسخة احتياطية لنظام مزارع القات",File=new ShareFile(path)});
+        await Share.Default.RequestAsync(new ShareFileRequest{Title="نسخة احتياطية لعواد سوفت",File=new ShareFile(path)});
     }
     public async Task<bool> RestoreBackupAsync()
     {

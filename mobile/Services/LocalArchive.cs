@@ -29,6 +29,7 @@ public static class LocalArchive
     private const string EnabledKey="QatFarmArchiveEnabled";
     private static readonly SemaphoreSlim ExportGate=new(1,1);
     private static readonly Dictionary<string,(long Size,long Time)> SeenPdf=new();
+    private static string PdfOutbox=>Path.Combine(FileSystem.AppDataDirectory,"ArchivePdfOutbox");
     public static bool Enabled { get=>Preferences.Default.Get(EnabledKey,false); set=>Preferences.Default.Set(EnabledKey,value); }
     public static string LastError { get; private set; }="";
     public static string LastSuccess { get; private set; }="";
@@ -115,6 +116,20 @@ public static class LocalArchive
             }
             // Mark the batch delivered only after both event files and invoice copies succeed.
             foreach(var e in batch)await db.ExecuteAsync("DELETE FROM ArchiveEvents WHERE EventId=?",e.EventId);
+            // Generated PDFs are staged in durable private storage before
+            // sharing, so Android clearing the cache or killing the process
+            // cannot discard exports that are still waiting for Downloads.
+            if(Directory.Exists(PdfOutbox))
+            {
+                foreach(var file in Directory.EnumerateFiles(PdfOutbox,"*.pdf"))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var bytes=await ReadPdfAsync(file,token);
+                    if(bytes is null)throw new InvalidDataException("ملف PDF مؤرشف غير صالح: "+Path.GetFileName(file));
+                    await WriteAsync(Path.GetFileName(file),"application/pdf","PDF/",bytes);
+                    File.Delete(file);
+                }
+            }
             foreach(var file in Directory.EnumerateFiles(FileSystem.CacheDirectory,"*.pdf",SearchOption.TopDirectoryOnly))
             {
                 token.ThrowIfCancellationRequested();
@@ -122,12 +137,9 @@ public static class LocalArchive
                 if(!new[]{"Invoice-","Invoices-","Cultivation-","Analytical-"}.Any(p=>name.StartsWith(p,StringComparison.Ordinal)))continue;
                 var info=new FileInfo(file);var signature=(info.Length,info.LastWriteTimeUtc.Ticks);
                 if(SeenPdf.TryGetValue(file,out var seen)&&seen==signature)continue;
-                var bytes=await File.ReadAllBytesAsync(file,token);
-                if(bytes.Length<10||!Encoding.ASCII.GetString(bytes,0,5).Equals("%PDF-")||
-                    !Encoding.ASCII.GetString(bytes,Math.Max(0,bytes.Length-1024),Math.Min(1024,bytes.Length)).Contains("%%EOF"))continue;
-                var hash=Convert.ToHexString(SHA256.HashData(bytes)).Substring(0,16);
-                var safe=new string(Path.GetFileNameWithoutExtension(name).Select(ch=>char.IsLetterOrDigit(ch)||ch=='-'||ch=='_'?ch:'_').Take(100).ToArray());
-                await WriteAsync(safe+"-"+hash+".pdf","application/pdf","PDF/",bytes);
+                var bytes=await ReadPdfAsync(file,token);
+                if(bytes is null)continue;
+                await WriteAsync(ArchivePdfName(file,bytes),"application/pdf","PDF/",bytes);
                 SeenPdf[file]=signature;
             }
             LastError="";LastSuccess=DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss");
@@ -135,6 +147,43 @@ public static class LocalArchive
         catch(Exception ex){LastError=ex.Message;throw;}
         finally{ExportGate.Release();}
     }
+    public static async Task StagePdfAsync(string path)
+    {
+        if(!Enabled)return;
+        var bytes=await ReadPdfAsync(path,CancellationToken.None)
+            ??throw new InvalidDataException("تعذر أرشفة PDF لأن الملف غير مكتمل.");
+        Directory.CreateDirectory(PdfOutbox);
+        var output=Path.Combine(PdfOutbox,ArchivePdfName(path,bytes));
+        var staged=output+"."+Guid.NewGuid().ToString("N")+".part";
+        try
+        {
+            await using(var stream=new FileStream(staged,FileMode.CreateNew,FileAccess.Write,FileShare.None,81920,true))
+            {
+                await stream.WriteAsync(bytes);
+                await stream.FlushAsync();
+                stream.Flush(flushToDisk:true);
+            }
+            File.Move(staged,output,true);
+        }
+        finally { if(File.Exists(staged))File.Delete(staged); }
+    }
+
+    private static async Task<byte[]?> ReadPdfAsync(string path,CancellationToken token)
+    {
+        var bytes=await File.ReadAllBytesAsync(path,token);
+        return bytes.Length>=10 && bytes.AsSpan(0,5).SequenceEqual("%PDF-"u8) &&
+            Encoding.ASCII.GetString(bytes,Math.Max(0,bytes.Length-1024),Math.Min(1024,bytes.Length)).Contains("%%EOF",StringComparison.Ordinal)
+                ?bytes:null;
+    }
+
+    private static string ArchivePdfName(string path,byte[] bytes)
+    {
+        var hash=Convert.ToHexString(SHA256.HashData(bytes))[..16];
+        var name=Path.GetFileNameWithoutExtension(path);
+        var safe=new string(name.Select(ch=>char.IsLetterOrDigit(ch)||ch=='-'||ch=='_'?ch:'_').Take(100).ToArray());
+        return safe+"-"+hash+".pdf";
+    }
+
     private static IEnumerable<long> InvoiceIds(ArchiveEvent e)
     {
         var key=e.TableName switch{"SalesInvoices"=>"Id","SalesInvoiceItems" or "InvoiceExpenses"=>"InvoiceId","CustomerPayments"=>"SalesInvoiceId",_=>""};
@@ -178,6 +227,45 @@ public static class LocalArchive
         return html;
     }
     private static string H(string? s)=>WebUtility.HtmlEncode(s??"");
+    private static readonly IReadOnlyDictionary<string,string> FieldLabels=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Id"]="المعرف",["Name"]="الاسم",["OwnerName"]="المالك",["Phone"]="الهاتف",["Location"]="الموقع",
+        ["Notes"]="ملاحظات",["CreatedAt"]="وقت الإنشاء",["UpdatedAt"]="وقت آخر تعديل",["IsDeleted"]="محذوف",
+        ["FarmId"]="معرف المزرعة",["CustomerId"]="معرف العميل",["CreditorId"]="معرف الدائن",
+        ["InvoiceId"]="معرف الفاتورة",["SalesInvoiceId"]="معرف فاتورة البيع",["InvoiceNumber"]="رقم الفاتورة",
+        ["InvoiceDate"]="تاريخ الفاتورة",["ExpenseDate"]="تاريخ المصروف",["PaymentDate"]="تاريخ السداد",
+        ["PaymentDueDate"]="تاريخ استحقاق الدفع",["BuyerName"]="اسم المشتري",["BuyerPhone"]="هاتف المشتري",
+        ["IsActive"]="نشط",["Amount"]="المبلغ",["AmountPaid"]="المحصل",["AmountDue"]="المتبقي",
+        ["GrossAmount"]="إجمالي البيع",["NetAmount"]="الصافي",["TotalExpenses"]="إجمالي المصروفات",
+        ["ZakatPercent"]="نسبة الزكاة",["ZakatAmount"]="مبلغ الزكاة",["ZakatStatus"]="حالة الزكاة",
+        ["ZakatPaidAt"]="تاريخ سداد الزكاة",["ReferenceNumber"]="رقم المرجع",["Quantity"]="الكمية",
+        ["UnitPrice"]="سعر الوحدة",["TotalPrice"]="الإجمالي",["QatTypeId"]="معرف الصنف",
+        ["ExpenseTypeId"]="معرف نوع المصروف",["Status"]="الحالة",["OpeningBalance"]="الرصيد الافتتاحي",
+        ["Debit"]="مدين",["Credit"]="دائن",["Cents"]="المبلغ بأجزاء المئة",["PaidAmount"]="المدفوع",
+        ["PaymentMethod"]="طريقة الدفع"
+    };
+    private static readonly HashSet<string> AmountFields=new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Amount","AmountPaid","AmountDue","GrossAmount","NetAmount","TotalExpenses","ZakatAmount",
+        "UnitPrice","TotalPrice","OpeningBalance","PaidAmount"
+    };
+    private static string FormatField(JsonProperty field)
+    {
+        var v=field.Value;
+        if(v.ValueKind==JsonValueKind.Null)return "—";
+        if(v.ValueKind==JsonValueKind.Number)
+        {
+            if(AmountFields.Contains(field.Name)&&v.TryGetDecimal(out var money))
+                return money.ToString("N2")+" — "+FarmSettlement.Words(money);
+            if(field.Name=="Quantity"&&v.TryGetInt32(out var units))
+                return units+" — "+FarmSettlement.IntegerWords(units);
+            if(field.Name.EndsWith("Date",StringComparison.Ordinal)||field.Name.EndsWith("At",StringComparison.Ordinal))
+                if(v.TryGetInt64(out var ticks)&&ticks>=DateTime.MinValue.Ticks&&ticks<=DateTime.MaxValue.Ticks)
+                    return new DateTime(ticks).ToString("yyyy/MM/dd HH:mm");
+            if(field.Name is "IsDeleted" or "IsActive")return v.GetInt32()==0?"لا":"نعم";
+        }
+        return v.ToString();
+    }
     private static string Render(ArchiveEvent e)
     {
         var label=Tables.GetValueOrDefault(e.TableName,e.TableName);
@@ -188,7 +276,7 @@ public static class LocalArchive
             using var doc=JsonDocument.Parse(json);
             var b=new StringBuilder("<h2>"+title+"</h2><table>");
             foreach(var field in doc.RootElement.EnumerateObject())
-                b.Append("<tr><th>").Append(H(field.Name)).Append("</th><td>").Append(H(field.Value.ToString())).Append("</td></tr>");
+                b.Append("<tr><th>").Append(H(FieldLabels.GetValueOrDefault(field.Name,field.Name))).Append("</th><td>").Append(H(FormatField(field))).Append("</td></tr>");
             return b.Append("</table>").ToString();
         }
         return "<!doctype html><html lang='ar' dir='rtl'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"+

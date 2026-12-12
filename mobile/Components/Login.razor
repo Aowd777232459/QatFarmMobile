@@ -1,0 +1,99 @@
+@inject AppSession Session
+
+<div class="login-page">
+ <div class="awad-watermark login-watermark" aria-hidden="true"><strong>عواد سوفت</strong><small dir="ltr">AWAD SOFT</small></div>
+ <div class="login-card glass-card">
+  <div class="brand-mark-wrap"><img class="brand-mark" src="images/awad-mark.svg" alt="" /></div>
+  <div class="login-brand-copy"><h1>عواد سوفت</h1><p dir="ltr">AWAD SOFT</p></div>
+  @if(!loaded)
+  {
+   <p role="status">جارٍ التحقق من إعداد الحساب…</p>
+  }
+  else
+  {
+   @if(setup)
+   {
+    <h2>إنشاء حساب المدير</h2>
+    <p>أضف حسابك على هذا الجوال قبل تسجيل المعاملات أو استعادة نسخة سابقة.</p>
+   }
+   else if(Session.MustReplaceLegacyPassword)
+   {
+    <h2>استبدال كلمة المرور القديمة</h2>
+    <p>لا يمكن فتح السجل بكلمة المرور الافتراضية. اختر كلمة مرور جديدة.</p>
+   }
+   <EditForm Model="model" OnValidSubmit="SubmitAsync">
+    @if(setup)
+    {
+     <label for="owner-name">الاسم الكامل</label>
+     <InputText id="owner-name" class="form-control" maxlength="100" autocomplete="name" @bind-Value="model.Name" />
+    }
+    @if(!Session.MustReplaceLegacyPassword)
+    {
+     <label for="signin-email">البريد الإلكتروني</label>
+     <InputText id="signin-email" class="form-control" type="email" inputmode="email" maxlength="140" autocomplete="username" @bind-Value="model.Email" />
+    }
+    <label for="signin-password">كلمة المرور</label>
+    <InputText id="signin-password" class="form-control" type="password" maxlength="128" autocomplete="@(setup || Session.MustReplaceLegacyPassword ? "new-password" : "current-password")" @bind-Value="model.Password" />
+    @if(setup || Session.MustReplaceLegacyPassword)
+    {
+     <label for="signin-confirm">تأكيد كلمة المرور</label>
+     <InputText id="signin-confirm" class="form-control" type="password" maxlength="128" autocomplete="new-password" @bind-Value="model.Confirm" />
+    }
+    <button class="btn primary full login-submit" type="submit" disabled="@busy">@(busy ? "جارٍ التحقق..." : setup ? "حفظ حساب المدير" : Session.MustReplaceLegacyPassword ? "تغيير كلمة المرور" : "دخول")</button>
+   </EditForm>
+  }
+  @if(!string.IsNullOrWhiteSpace(error)){<div class="alert danger" role="status">@error</div>}
+  @if(!loaded && error is not null){<button class="btn full" @onclick="LoadAsync">إعادة المحاولة</button>}
+ </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback OnLoggedIn { get; set; }
+    private readonly Credentials model = new();
+    private string? error;
+    private bool setup, loaded, busy;
+    protected override Task OnInitializedAsync() => LoadAsync();
+    private async Task LoadAsync()
+    {
+        error = null;
+        try { setup = await Session.NeedsInitialOwnerAsync(); loaded = true; }
+        catch(InvalidOperationException ex) { error = ex.Message; }
+        catch(Exception) { error = "تعذر فتح قاعدة البيانات. أغلق التطبيق وأعد فتحه، دون حذف التطبيق."; }
+    }
+    private async Task SubmitAsync()
+    {
+        if (busy || !loaded) return;
+        busy = true; error = null;
+        try
+        {
+            if (setup || Session.MustReplaceLegacyPassword)
+            {
+                if (model.Password != model.Confirm) { error = "كلمتا المرور غير متطابقتين."; return; }
+                if (setup) await Session.CreateInitialOwnerAsync(model.Name, model.Email, model.Password);
+                else await Session.ReplaceLegacyPasswordAsync(model.Password);
+            }
+            else
+            {
+                var result = await Session.LoginAsync(model.Email, model.Password);
+                if (!result.Success)
+                {
+                    error = result.Message;
+                    if (Session.MustReplaceLegacyPassword) { model.Password = ""; model.Confirm = ""; }
+                    return;
+                }
+            }
+            model.Password = ""; model.Confirm = "";
+            await OnLoggedIn.InvokeAsync();
+        }
+        catch (InvalidOperationException ex) { error = ex.Message; }
+        catch (Exception) { error = "تعذر إكمال تسجيل الدخول. أعد المحاولة دون حذف التطبيق."; }
+        finally { busy = false; }
+    }
+    private sealed class Credentials
+    {
+        public string Email { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Password { get; set; } = "";
+        public string Confirm { get; set; } = "";
+    }
+}
