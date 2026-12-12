@@ -14,7 +14,11 @@ public sealed class FarmSettlementPolicy
 }
 
 public sealed record SettlementLine(SalesInvoice Invoice, decimal Opening, decimal Recovery,
-    decimal Closing, decimal Distributable, decimal PrivateRight, decimal HalfRight, decimal PartnerRight);
+    decimal Closing, decimal Distributable, decimal PrivateRight, decimal HalfRight, decimal PartnerRight)
+{
+    // Loss arising on this invoice, separate from cultivation costs already included in Opening.
+    public decimal AddedLoss => FarmSettlement.Money(Closing-Opening+Recovery);
+}
 
 public static class FarmSettlement
 {
