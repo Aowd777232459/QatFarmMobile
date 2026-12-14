@@ -42,8 +42,8 @@ else
       <div class="ip-line-head"><strong>الصنف رقم @(model.Items.IndexOf(item)+1)</strong><button type="button" class="btn small danger" disabled="@(saving || model.Items.Count<=1)" @onclick="()=>RemoveItem(item)">حذف</button></div>
       <label>الصنف<InputSelect class="form-control" @bind-Value="item.QatTypeId"><option value="0">اختر الصنف</option>@foreach(var q in qatTypes){<option value="@q.Id">@q.Name</option>}</InputSelect></label>
       <div class="ip-grid">
-       <label>عدد الحبات<input class="form-control ip-number" type="text" inputmode="numeric" dir="ltr" autocomplete="off" placeholder="0" value='@NumberText(item,"quantity",item.Quantity)' @oninput='e=>SetNumber(item,"quantity",e.Value?.ToString(),v=>item.Quantity=(int)v,true,false)' aria-invalid='@Invalid(item,"quantity")'/>@if(Invalid(item,"quantity")){<small class="ip-error">أدخل عدد حبات صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.Words(item.Quantity)</small></label>
-       <label>سعر الحبة (ريال)<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" value='@NumberText(item,"price",item.UnitPrice)' @oninput='e=>SetNumber(item,"price",e.Value?.ToString(),v=>item.UnitPrice=v,false,false)' aria-invalid='@Invalid(item,"price")'/>@if(Invalid(item,"price")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.MoneyWords(item.UnitPrice)</small></label>
+       <label>عدد الحبات<input class="form-control ip-number" type="text" inputmode="numeric" dir="ltr" autocomplete="off" placeholder="0" @bind:get='NumberText(item,"quantity",item.Quantity)' @bind:set='(string? raw)=>SetNumber(item,"quantity",raw,v=>item.Quantity=(int)v,true,false)' @bind:event="oninput" aria-invalid='@Invalid(item,"quantity")'/>@if(Invalid(item,"quantity")){<small class="ip-error">أدخل عدد حبات صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.Words(item.Quantity)</small></label>
+       <label>سعر الحبة (ريال)<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" @bind:get='NumberText(item,"price",item.UnitPrice)' @bind:set='(string? raw)=>SetNumber(item,"price",raw,v=>item.UnitPrice=v,false,false)' @bind:event="oninput" aria-invalid='@Invalid(item,"price")'/>@if(Invalid(item,"price")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.MoneyWords(item.UnitPrice)</small></label>
       </div>
       <div class="ip-subtotal"><small>إجمالي الصنف (@item.Quantity × @item.UnitPrice.ToString("0.##"))</small><strong>@item.Total.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(item.Total)</small></div>
      </div>
@@ -63,7 +63,7 @@ else
      <div class="ip-line" @key="expense">
       <div class="ip-line-head"><strong>مصروف @ArabicNumbers.Count(model.Expenses.IndexOf(expense)+1)</strong><button type="button" class="btn small danger" disabled="@saving" @onclick="()=>RemoveExpense(expense)">حذف</button></div>
       <label>نوع المصروف<InputSelect class="form-control" @bind-Value="expense.ExpenseTypeId"><option value="0">اختر النوع</option>@foreach(var t in expenseTypes){<option value="@t.Id">@t.Name</option>}</InputSelect></label>
-      <label>المبلغ (ريال يمني)<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" value='@NumberText(expense,"amount",expense.Amount)' @oninput='e=>SetNumber(expense,"amount",e.Value?.ToString(),v=>expense.Amount=v,false,false)' aria-invalid='@Invalid(expense,"amount")'/>@if(Invalid(expense,"amount")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.MoneyWords(expense.Amount)</small></label>
+      <label>المبلغ (ريال يمني)<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" @bind:get='NumberText(expense,"amount",expense.Amount)' @bind:set='(string? raw)=>SetNumber(expense,"amount",raw,v=>expense.Amount=v,false,false)' @bind:event="oninput" aria-invalid='@Invalid(expense,"amount")'/>@if(Invalid(expense,"amount")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.MoneyWords(expense.Amount)</small></label>
       <label>البيان<InputText class="form-control" @bind-Value="expense.Notes" placeholder="تفاصيل المصروف"/></label>
      </div>
     }
@@ -77,12 +77,12 @@ else
      <button type="button" class="btn @(model.ZakatAfterExpenses?"primary":"")" @onclick="()=>model.ZakatAfterExpenses=true">بعد خصم المصروفات</button>
     </div>
     <div class="ip-grid">
-     <label>نسبة الزكاة %<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" value='@NumberText(model,"zakat",model.ZakatPercent)' @oninput='e=>SetNumber(model,"zakat",e.Value?.ToString(),v=>model.ZakatPercent=v,false,true)' aria-invalid='@Invalid(model,"zakat")'/>@if(Invalid(model,"zakat")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.Percent(model.ZakatPercent)</small></label>
-     <label>المبلغ المدفوع<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" value='@NumberText(model,"paid",model.AmountPaid)' @oninput='e=>SetNumber(model,"paid",e.Value?.ToString(),v=>model.AmountPaid=v,false,true)' aria-invalid='@Invalid(model,"paid")'/>@if(Invalid(model,"paid")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.MoneyWords(model.AmountPaid)</small></label>
+     <label>نسبة الزكاة %<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" @bind:get='NumberText(model,"zakat",model.ZakatPercent)' @bind:set='(string? raw)=>SetNumber(model,"zakat",raw,v=>model.ZakatPercent=v,false,true)' @bind:event="oninput" aria-invalid='@Invalid(model,"zakat")'/>@if(Invalid(model,"zakat")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.Percent(model.ZakatPercent)</small></label>
+     <label>المبلغ المدفوع<input class="form-control ip-number" type="text" inputmode="decimal" dir="ltr" autocomplete="off" placeholder="0" @bind:get='NumberText(model,"paid",model.AmountPaid)' @bind:set='(string? raw)=>SetNumber(model,"paid",raw,v=>model.AmountPaid=v,false,true)' @bind:event="oninput" aria-invalid='@Invalid(model,"paid")'/>@if(Invalid(model,"paid")){<small class="ip-error">أدخل مبلغًا صحيحًا بالأرقام.</small>}<small>@ArabicNumbers.MoneyWords(model.AmountPaid)</small></label>
      <label>طريقة الدفع<InputSelect class="form-control" @bind-Value="model.PaymentMethod"><option value="@PaymentMethod.Cash">نقدي</option><option value="@PaymentMethod.Transfer">تحويل</option><option value="@PaymentMethod.Credit">آجل</option><option value="@PaymentMethod.Mixed">مختلط</option></InputSelect></label>
     </div>
     @if(model.PaymentMethod==PaymentMethod.Mixed){
-      <label>النقد من إجمالي المدفوع<input class="form-control" type="text" inputmode="decimal" value='@NumberText(model,"cash",model.CashPortion)' @oninput='e=>SetNumber(model,"cash",e.Value?.ToString(),v=>model.CashPortion=v)' /></label>
+      <label>النقد من إجمالي المدفوع<input class="form-control" type="text" inputmode="decimal" @bind:get='NumberText(model,"cash",model.CashPortion)' @bind:set='(string? raw)=>SetNumber(model,"cash",raw,v=>model.CashPortion=v)' @bind:event="oninput" /></label>
       <small>الصندوق @ArabicNumbers.Money(model.CashPortion) · البنك @ArabicNumbers.Money(model.AmountPaid-model.CashPortion)</small>
     }
     <label>ملاحظات الفاتورة<InputTextArea class="form-control" @bind-Value="model.Notes"/></label>
@@ -115,6 +115,8 @@ else
  private List<QatType> qatTypes=[];
  private List<DailyExpenseType> expenseTypes=[];
  private bool loaded,saving;
+ // Use two-way oninput binding for every numeric input. Blazor tracks the
+ // field value with each event so earlier renders cannot overwrite later keys.
  private readonly Dictionary<(object Owner,string Field),string> rawNumbers=new();
  private readonly HashSet<(object Owner,string Field)> invalidNumbers=new();
  private string NumberText(object owner,string field,decimal value)=>rawNumbers.TryGetValue((owner,field),out var raw)?raw:(value==0?"":value.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture));

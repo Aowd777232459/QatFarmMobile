@@ -1,6 +1,6 @@
 # عواد سوفت بلس — Awad Soft
 
-إصدار 3.1.2 للبناء 312 بمعرّف أندرويد `com.awadsoft.farms` لمعالجات ARM64 ومنها Galaxy S22 Ultra. يستكمل المشروع في `mobile/` تعديلات [طلب الدمج 6](https://github.com/Aowd777232459/QatFarmMobile/pull/6) و[الإصدار 3.1.1](https://github.com/Aowd777232459/QatFarmMobile/pull/8). يعمل بلس بجانب التطبيق السابق ذي المعرّف `com.qatfarm.mobile`. لكل تطبيق مساحة خاصة وقاعدة منفصلة حتى لو تطابق اسم الملف.
+إصدار 3.1.2 للبناء 313 بمعرّف أندرويد `com.awadsoft.farms` لمعالجات ARM64 ومنها Galaxy S22 Ultra. يستكمل المشروع في `mobile/` تعديلات [طلب الدمج 6](https://github.com/Aowd777232459/QatFarmMobile/pull/6) و[الإصدار 3.1.1](https://github.com/Aowd777232459/QatFarmMobile/pull/8). يعمل بلس بجانب التطبيق السابق ذي المعرّف `com.qatfarm.mobile`. لكل تطبيق مساحة خاصة وقاعدة منفصلة حتى لو تطابق اسم الملف.
 
 ## التثبيت ونقل الحسابات
 

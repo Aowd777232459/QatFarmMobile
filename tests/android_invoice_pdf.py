@@ -258,6 +258,12 @@ def fixture(ui):
     ui.field("نسبة الزكاة %", "5")
     ui.field("المبلغ المدفوع", "200")
     ui.field("ملاحظات الفاتورة", REFERENCE)
+    # Check the editor itself before persisting. Keep the fast Android input
+    # events above intact so a lost digit cannot pass by retrying a field.
+    ui.find("625.00", exact=False)
+    ui.find("425.00", exact=False)
+    ui.capture("invoice-totals")
+    progress("[UI] Editor gross and unpaid totals matched before saving")
     ui.tap("حفظ واعتماد الفاتورة")
     ui.find("عدد الفواتير المعتمدة")
     ui.capture("saved-invoice")
@@ -476,7 +482,12 @@ def main():
         archive_text = subprocess.check_output(["pdftotext", "-layout", str(archive_pdf), "-"], text=True)
         assert "Noto" in subprocess.check_output(["pdffonts", str(archive_pdf)], text=True)
         assert len(re.findall(r"[\u0621-\u064a]", archive_text))>100
-        assert "625" in archive_text and "425" in archive_text
+        archive_lines = ["".join(c for c in unicodedata.normalize("NFKC", line)
+                                 if not c.isspace() and unicodedata.category(c) != "Cf")
+                         for line in archive_text.splitlines()]
+        for amount in ("625.00", "25.00", "30.00", "570.00", "200.00", "425.00"):
+            assert any(re.search(r"(?<![0-9])" + re.escape(amount) + r"(?![0-9])", line)
+                       for line in archive_lines), f"Missing archive value: {amount}"
         subprocess.run(["pdftoppm", "-f", "1", "-singlefile", "-scale-to", "1100", "-png", str(archive_pdf), str(ui.output / "archive-pdf")],check=True)
         for period in ("Daily", "Monthly"):
             paths = adb("shell","find",f"/sdcard/Download/AwadSoftArchive/{period}", "-name", "*.html").decode().splitlines()
