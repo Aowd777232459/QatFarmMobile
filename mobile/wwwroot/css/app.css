@@ -116,7 +116,7 @@ h1:focus{outline:none}
 .arc-toggle{background:#16191c;border-radius:12px;padding:4px;margin:15px 0 10px}
 .arc-toggle button{border:none;background:transparent;flex:1;font-weight:bold}
 .arc-toggle button[aria-pressed=true]{background:#edca81;color:#22262b}
-.arc-nav input{flex:1;margin:0;min-width:0}.arc-nav button{width:44px;font-size:1.2em}
+.arc-nav input{flex:1;margin:0;min-width:0;color:var(--ink);direction:ltr}.arc-nav button{width:44px;font-size:1.2em;direction:ltr}
 .arc-stats{background:var(--surface);margin-top:-13px;border:1px solid var(--line);border-radius:0 0 18px 18px;display:grid;grid-template-columns:repeat(4,1fr);padding:14px 0}
 .arc-stats div{text-align:center;color:var(--soft);font-size:.79em;padding:0 3px}
 .arc-stats div+div{border-right:1px solid var(--line)}.arc-stats strong{display:block;font-size:1.55em;color:var(--ink)}
