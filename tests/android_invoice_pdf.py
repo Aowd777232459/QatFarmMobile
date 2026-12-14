@@ -22,7 +22,7 @@ import xml.etree.ElementTree as ET
 
 import android_smoke as smoke
 
-APP = "com.qatfarm.mobile"
+APP = "com.awadsoft.farms"
 FARM = "QA_FARM_CI"
 CUSTOMER = "QA_CUSTOMER_CI"
 REFERENCE = "QA_PDF_REFERENCE_" + "LONG0123456789_" * 18 + "END"
@@ -464,6 +464,27 @@ def main():
         ui.tap("المحاسبة العامة")
         ui.find("ميزان المراجعة")
         ui.capture("ledger")
+        ui.tap("المزيد")
+        ui.tap("الأرشيف المحلي والملفات المقروءة")
+        ui.find("يومي")
+        ui.tap("شهري")
+        ui.find("أرشفة أولية", exact=False)
+        ui.capture("archive-month")
+        ui.tap("حفظ التقارير تلقائيًا في التنزيلات", exact=False)
+        ui.find("حفظ الآن")
+        archive_pdf = export_pdf(ui, "مشاركة الفترة PDF", "Archive-")
+        archive_text = subprocess.check_output(["pdftotext", "-layout", str(archive_pdf), "-"], text=True)
+        assert "Noto" in subprocess.check_output(["pdffonts", str(archive_pdf)], text=True)
+        assert len(re.findall(r"[\u0621-\u064a]", archive_text))>100
+        assert "625" in archive_text and "425" in archive_text
+        subprocess.run(["pdftoppm", "-f", "1", "-singlefile", "-scale-to", "1100", "-png", str(archive_pdf), str(ui.output / "archive-pdf")],check=True)
+        for period in ("Daily", "Monthly"):
+            paths = adb("shell","find",f"/sdcard/Download/AwadSoftArchive/{period}", "-name", "*.html").decode().splitlines()
+            assert paths, period
+            pages=[adb("exec-out","cat",path.strip()).decode() for path in paths]
+            assert any("625" in page and "425" in page and "اسم المصروف" in page for page in pages)
+            assert all("CreatedAt" not in page and "PasswordHash" not in page and "IsActive" not in page for page in pages)
+        progress("[ARCHIVE] Android Daily and Monthly files, Arabic values, PDF and share sheet verified")
         database_evidence = verify_database(args.output)
         (args.output / "database-verification.json").write_text(json.dumps(database_evidence, ensure_ascii=False, indent=2))
         pdf_evidence = [verify_pdf(invoice_pdf, 2), verify_pdf(annual_pdf, 3)]

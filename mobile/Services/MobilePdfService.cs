@@ -243,6 +243,39 @@ public sealed class MobilePdfService
 #endif
     }
 
+    public Task<string> ArchivePdfAsync(ArchiveReport report)
+    {
+#if ANDROID
+        return Task.Run(()=>
+        {
+            var path=Path.Combine(FileSystem.CacheDirectory,$"Archive-{report.Code}-{Guid.NewGuid():N}.pdf");
+            using var document=new AndroidPdfDocument();
+            var writer=new PdfWriter(document,report.Title,report.Period+" · توقيت اليمن");
+            writer.Title("ملخص سجلات الفترة");
+            writer.Paragraph(report.Totals);
+            if(report.Initial>0)writer.Paragraph("الأرشفة الأولية توثّق بيانات موجودة عند بدء السجل ولا تؤثر في الأرصدة.");
+            if(report.Imported>0)writer.Paragraph("السجلات المستوردة من ملفات سابقة للقراءة فقط. عددها "+report.Imported);
+            foreach(var row in report.Lines)
+            {
+                writer.EnsureGroup();
+                writer.Section(row.Group+" · "+row.Verb+(row.Imported?" · مستورد":""));
+                writer.Paragraph(ArchiveReport.DayLabel(row.Time)+" · "+row.Clock+" · "+row.Subject);
+                foreach(var field in row.Fields)
+                {
+                    if(field.Previous!=null)writer.KeyValue(field.Name+" سابقًا",field.Previous);
+                    writer.KeyValue(field.Name+(field.Previous!=null?" الآن":""),field.Value);
+                }
+                writer.SmallText("مرجع السجل · "+row.Reference[..8].ToUpperInvariant());
+                writer.Space(12);
+            }
+            writer.Finish(path);
+            return path;
+        });
+#else
+        throw new PlatformNotSupportedException();
+#endif
+    }
+
     public Task SharePdfAsync(string path, string title) =>
         Share.Default.RequestAsync(new ShareFileRequest { Title = title, File = new ShareFile(path) });
 
@@ -322,6 +355,8 @@ public sealed class MobilePdfService
         private void Ensure(float required) { if (_y + required > Bottom) NewPage(); }
 
         public void PageBreak(string header, string subHeader) { _tableHead=null; _header=header; _subHeader=subHeader; NewPage(); }
+
+        public void EnsureGroup()=>Ensure(115);
 
         public void Title(string text)
         {

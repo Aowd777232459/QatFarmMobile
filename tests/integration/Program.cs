@@ -10,6 +10,7 @@ static async Task Reject<T>(Func<Task> run) where T:Exception{
     throw new Exception("Invalid transaction was accepted");
 }
 
+if (args is ["archive", var htmlFile, var targetFile]){await ArchiveChecks.Sample(htmlFile,targetFile);return;}
 if (args is ["upgrade",var directory])
 {
     FileSystem.AppDataDirectory=directory;
@@ -152,6 +153,7 @@ var document="فاتورة متعددة الأصناف "+new string('م',800);
 var wrapped=PdfLines.Wrap(document,line=>line.Length,40).ToArray();
 Assert(wrapped.All(l=>l.Length<=40) && string.Concat(wrapped).Replace(" ","")==document.Replace(" ",""),"PDF wrapping lost text");
 Console.WriteLine("PASS Arabic line wrapping");
+await ArchiveChecks.RunAsync();
 await AccountingSafety.RunAsync();
 await RecoverySafety.RunAsync(snapshot);
 class TriggerName{public string Name{get;set;}="";}

@@ -1,0 +1,8 @@
+{
+  "application_id": "com.awadsoft.farms",
+  "alias": "awadplus",
+  "store_type": "PKCS12",
+  "certificate_sha256": "173d628ac1f0ee91c906957aec19eaf7245edbe36bcf547bc5a5c04d53cfcaef",
+  "key_algorithm": "RSA-3072",
+  "validity_days": 10950
+}

@@ -6,7 +6,7 @@ namespace QatFarm.Mobile.Data;
 
 public static class Integrity
 {
-    public const int Version=311;
+    public const int Version=312;
     public static void Schema(SQLiteConnection db)
     {
         if(db.ExecuteScalar<int>("PRAGMA user_version")>Version)

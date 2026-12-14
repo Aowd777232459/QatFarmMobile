@@ -15,13 +15,13 @@ def run(tool, *arguments):
     return subprocess.check_output([sdk / tool, *arguments, apk], text=True)
 
 cert = run("apksigner", "verify", "--verbose", "--print-certs")
-assert "Signer #1 certificate SHA-256 digest: 88d8591ebce554712fd8aa53dcc470a17339ce0a9bfceeed8dce17a36086b2db" in cert
+assert "Signer #1 certificate SHA-256 digest: 173d628ac1f0ee91c906957aec19eaf7245edbe36bcf547bc5a5c04d53cfcaef" in cert
 assert "Number of signers: 1" in cert and "Verified using v2 scheme (APK Signature Scheme v2): true" in cert
 run("zipalign", "-c", "-P", "16", "4")
 info = run("aapt", "dump", "badging")
-assert "package: name='com.qatfarm.mobile' versionCode='311' versionName='3.1.1'" in info
+assert "package: name='com.awadsoft.farms' versionCode='312' versionName='3.1.2'" in info
 assert "native-code: 'arm64-v8a'" in info and "application-debuggable" not in info
-assert "targetSdkVersion:'36'" in info and "application-label-ar:'عواد سوفت — Awad Soft'" in info
+assert "targetSdkVersion:'36'" in info and "application-label-ar:'عواد سوفت بلس — Awad Soft'" in info
 manifest = subprocess.check_output([sdk/"aapt","dump","xmltree",apk,"AndroidManifest.xml"],text=True)
 for label in ["ZakatReceiver", "BOOT_COMPLETED", "MY_PACKAGE_REPLACED", "POST_NOTIFICATIONS"]:
     assert label in manifest

@@ -11,6 +11,34 @@ public sealed class BackupService
     private readonly MobileDb _db;
     public BackupService(MobileDb db) => _db=db;
     public Task<string> CreateBackupAsync()=>_db.CreateBackupSnapshotAsync();
+    public async Task<(int Added,DateTime Latest)?> ImportArchiveAsync(AppSession session)
+    {
+        if(!session.IsAdmin)throw new UnauthorizedAccessException();
+        var picked=(await FilePicker.Default.PickMultipleAsync(new PickOptions
+            {PickerTitle="اختر ملفات HTML من مجلد العمليات القديم"})).ToArray();
+        if(picked.Length==0)return null;
+        if(picked.Length>250)throw new InvalidDataException("اختر 250 ملفًا على الأكثر في الدفعة.");
+        var documents=new List<string>();
+        int remaining=16*1024*1024;
+        foreach(var item in picked)
+        {
+            if(item is null)return null;
+            await using var stream=await item.OpenReadAsync();
+            using var bytes=new MemoryStream();
+            var block=new byte[16384];
+            int n;
+            while((n=await stream.ReadAsync(block))>0)
+            {
+                remaining-=n;
+                if(remaining<0 || bytes.Length+n>1024*1024)
+                    throw new InvalidDataException("الحد ميغابايت واحد للملف و16 ميغابايت للدفعة.");
+                bytes.Write(block,0,n);
+            }
+            documents.Add(new System.Text.UTF8Encoding(false,true).GetString(bytes.ToArray()).TrimStart('\uFEFF'));
+        }
+        return await LocalArchive.ImportLegacyAsync(_db,session,documents);
+    }
+
     public async Task ShareBackupAsync()
     {
         var path=await CreateBackupAsync();

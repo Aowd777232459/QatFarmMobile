@@ -1,46 +1,149 @@
 @page "/local-archive"
+@using LogStore = QatFarm.Mobile.Services.LocalArchive
 @inject QatFarm.Mobile.Data.MobileDb Database
 @inject AppSession Session
+@inject MobilePdfService Pdf
+@inject BackupService Backup
 
 <h1>@Theme.Title("LocalArchive")</h1>
-@if(!Session.IsAdmin){<p>هذه الإعدادات للمدير فقط.</p>}
+@if(!Session.IsAdmin){<p>هذه الصفحة للمدير فقط.</p>}
 else
 {
-    <div class="panel">
-        <p>مجلد التنزيلات ← QatFarmArchive</p>
-        <p>Operations: ملفات HTML تتضمن بيانات العملية السابقة واللاحقة. Invoices: نسخ الفواتير الكاملة بصيغة HTML. PDF: نسخ الفواتير والتقارير التي تم توليدها في التطبيق.</p>
-        <p>قد تتضمن الملفات بيانات مالية وأسماء وأرقام هواتف. يمكن قراءتها من تطبيق ملفاتي خارج التطبيق، ولا تشمل كلمات المرور. احفظها في مكان آمن.</p>
-        <label><input type="checkbox" checked="@QatFarm.Mobile.Services.LocalArchive.Enabled" @onchange="Toggle" disabled="@busy" /> تفعيل التصدير المحلي التلقائي</label>
-        <p>عمليات بانتظار التصدير: @pending</p>
-        <p>آخر تصدير: @QatFarm.Mobile.Services.LocalArchive.LastSuccess</p>
-        @if(!string.IsNullOrWhiteSpace(QatFarm.Mobile.Services.LocalArchive.LastError)){<p role="alert">تعذر التصدير: @QatFarm.Mobile.Services.LocalArchive.LastError</p>}
-        <button class="btn primary" disabled="@(busy||!QatFarm.Mobile.Services.LocalArchive.Enabled)" @onclick="Flush">حفظ العمليات والملفات الآن</button>
-        <button class="btn" disabled="@busy" @onclick="Refresh">تحديث الحالة</button>
-        <p role="status">@message</p>
-        <p>التصدير يعمل أثناء تشغيل التطبيق، وتبقى العمليات غير المصدرة في قاعدة البيانات حتى التشغيل التالي. هذا الأرشيف ليس بديلًا عن النسخ الاحتياطي والاستعادة.</p>
+<div class="archive-hub">
+  <section class="arc-period">
+    <div class="arc-heading"><div><small>سجل العمليات · توقيت اليمن</small><strong>@ArchiveReport.DayLabel(anchor,monthly)</strong></div>
+      <button class="btn" disabled="@busy" @onclick="Refresh">تحديث</button>
     </div>
+    <div class="arc-toggle">
+      <button aria-pressed="@(!monthly ? "true":"false")" disabled="@busy" @onclick="()=>Change(false)">يومي</button>
+      <button aria-pressed="@(monthly ? "true":"false")" disabled="@busy" @onclick="()=>Change(true)">شهري</button>
+    </div>
+    <div class="arc-nav">
+      <button aria-label="الفترة السابقة" disabled="@busy" @onclick="()=>Move(-1)">→</button>
+      <input type="date" aria-label="تاريخ التقرير" min="1900-01-01" max="9998-12-31" disabled="@busy" @bind="anchor" @bind:after="Refresh" />
+      <button aria-label="الفترة التالية" disabled="@busy" @onclick="()=>Move(1)">←</button>
+    </div>
+  </section>
+  @if(report!=null)
+  {
+    <div class="arc-stats">
+      <div><strong>@report.Added</strong>إضافة</div>
+      <div><strong>@report.Changed</strong>تعديل أو إعادة</div>
+      <div><strong>@report.Deleted</strong>حذف</div>
+      <div><strong>@report.Initial</strong>أرشفة أولية</div>
+    </div>
+  }
+  <section class="panel">
+    <label><input type="checkbox" checked="@LogStore.Enabled" @onchange="Toggle" disabled="@busy" /> حفظ التقارير تلقائيًا في التنزيلات</label>
+    <small>تُحفظ تقارير اليوم والشهر في <bdi>AwadSoftArchive</bdi> أثناء تشغيل التطبيق. يمكن قراءة الأسماء والبيانات المالية خارج التطبيق.</small>
+    @if(LogStore.Enabled)
+    {
+      <p>بانتظار النشر @pending · آخر فحص @(LogStore.LastSuccess==""?"—":LogStore.LastSuccess)</p>
+      @if(!string.IsNullOrWhiteSpace(LogStore.LastError)){<p role="alert">تعذّر النشر · @LogStore.LastError</p>}
+      <button class="btn" disabled="@busy" @onclick="Flush">حفظ الآن</button>
+    }
+    <details><summary>استيراد سجلات قديمة</summary>
+      <p>اختر ملفات HTML من <bdi>QatFarmArchive/Operations</bdi> في التنزيلات. تُضاف للقراءة فقط دون تكرارها أو تغيير الحسابات. لن تُحذف ملفاتك الأصلية.</p>
+      <button class="btn" disabled="@busy" @onclick="Import">اختيار ملفات السجل</button>
+      <a href="/settings">استعادة نسخة قاعدة البيانات</a>
+    </details>
+  </section>
+  @if(busy){<p role="status">جارٍ تجهيز السجل…</p>}
+  @if(message!=""){<p class="alert" role="status">@message</p>}
+  @if(report!=null)
+  {
+    <div class="arc-heading"><h2>تفاصيل الفترة</h2>
+      <button class="btn primary" disabled="@(busy||report.Lines.Count==0)" @onclick="Export">مشاركة الفترة PDF</button>
+    </div>
+    @if(report.Initial!=0){<small>الأرشفة الأولية توثّق بيانات موجودة. لا تؤثر في الأرصدة.</small>}
+    <div class="arc-filters">
+      <input aria-label="بحث في السجل" placeholder="اسم أو رقم أو بيان" @bind="query" @bind:event="oninput" @bind:after="Filter"/>
+      <select aria-label="نوع الحركة" @bind="action" @bind:after="Filter">
+        <option value="">الكل</option><option value="INSERT">إضافة</option><option value="UPDATE">تعديل</option>
+        <option value="DELETE">حذف</option><option value="RESTORE">إعادة تفعيل</option>
+        <option value="SNAPSHOT">أرشفة أولية</option><option value="IMPORTED">مستورد</option>
+      </select>
+    </div>
+    <small>عدد النتائج @matches.Count من @report.Lines.Count · يضم ملف PDF كامل الفترة</small>
+    @if(matches.Count==0){<p class="panel">لا توجد سجلات مطابقة. اختر فترة أو تصنيفًا آخر.</p>}
+    @foreach(var line in matches.Take(limit))
+    {
+      <details class="arc-record" @key="line.Reference">
+        <summary>
+          <span class="arc-heading"><span class="arc-kind">@line.Verb @(line.Imported?"· مستورد":"")</span>
+          <small>@(monthly?ArchiveReport.DayLabel(line.Time)+" · ":"")@line.Clock</small></span>
+          <strong>@line.Subject</strong><small>@line.Group</small>
+        </summary>
+        @foreach(var field in line.Fields)
+        {
+          <div class="arc-field"><span>@field.Name</span>
+            <strong>@if(field.Previous!=null){<small>سابقًا @field.Previous</small><span>الآن </span>}<bdi>@field.Value</bdi></strong>
+          </div>
+        }
+        <small>مرجع السجل <bdi>@line.Reference[..8].ToUpperInvariant()</bdi></small>
+      </details>
+    }
+    @if(matches.Count>limit){<button class="btn" @onclick="()=>limit+=25">عرض المزيد</button>}
+    <small>يمكن حفظ الملفات المقروءة ومشاركتها. احتفظ بنسخة احتياطية مستقلة لاستعادة الحسابات.</small>
+  }
+</div>
 }
 @code {
-    private bool busy;
-    private int pending;
-    private string message="";
+    private DateTime anchor=ArchiveReport.Today;
+    private ArchiveReport? report;
+    private IReadOnlyList<ArchiveLine> matches=[];
+    private bool busy,monthly;
+    private int pending,limit=25;
+    private string message="",query="",action="";
     protected override async Task OnInitializedAsync(){if(Session.IsAdmin)await Refresh();}
-    private async Task Refresh(){
-        if(!Session.IsAdmin)return;
-        try{await Database.MaintainAsync(async db=>{pending=await QatFarm.Mobile.Services.LocalArchive.PendingAsync(db);});}
-        catch(Exception ex){message=ex.Message;}
+    private void Filter(){limit=25;matches=report?.Filter(action,query).Lines??[];}
+    private async Task Change(bool value){monthly=value;await Refresh();}
+    private async Task Move(int step){
+        var next=monthly?anchor.AddMonths(step):anchor.AddDays(step);
+        if(next.Year is >=1900 and <=9998){anchor=next;await Refresh();}
     }
-    private async Task Toggle(ChangeEventArgs e){
+    private async Task Run(Func<Task> operation){
         if(!Session.IsAdmin||busy)return;
-        QatFarm.Mobile.Services.LocalArchive.Enabled=e.Value is bool v && v;
-        if(QatFarm.Mobile.Services.LocalArchive.Enabled)await Flush();
-        else message="تم إيقاف النشر في مجلد التنزيلات. تبقى الملفات المنشورة سابقًا.";
-    }
-    private async Task Flush(){
-        if(!Session.IsAdmin||busy||!QatFarm.Mobile.Services.LocalArchive.Enabled)return;
         busy=true;message="";
-        try{await Database.MaintainAsync(db=>QatFarm.Mobile.Services.LocalArchive.FlushAsync(db));message="تم حفظ دفعة من الأرشيف. يستمر تصدير الباقي أثناء تشغيل التطبيق.";}
+        try{await operation();}
         catch(Exception ex){message=ex.Message;}
-        finally{busy=false;await Refresh();}
+        finally{busy=false;}
     }
+    private async Task Load(){
+        report=null;
+        if(anchor.Year is <1900 or >9998)anchor=ArchiveReport.Today;
+        report=await LogStore.ReadReportAsync(Database,Session,anchor,monthly);
+        Filter();
+        await Database.MaintainAsync(async db=>{pending=await LogStore.PendingAsync(db);});
+    }
+    private Task Refresh()=>Run(Load);
+    private Task Toggle(ChangeEventArgs e)=>Run(async()=>{
+        await Database.ReadSnapshotAsync(Session.RequireAdministrator);
+        LogStore.Enabled=e.Value is true;
+        if(LogStore.Enabled)await Save();
+        else message="توقّف النشر التلقائي. بقيت ملفاتك المنشورة في التنزيلات.";
+    });
+    private async Task Save(){
+        await Database.MaintainAsync(async db=>{
+            await db.RunInTransactionAsync(Session.RequireAdministrator);
+            await LogStore.FlushAsync(db);
+        });
+        await Load();
+        message=pending==0?"اكتمل حفظ الأرشيف.":"تستمر معالجة الدفعات أثناء تشغيل التطبيق.";
+    }
+    private Task Flush()=>Run(Save);
+    private Task Import()=>Run(async()=>{
+        var result=await Backup.ImportArchiveAsync(Session);
+        if(result==null)return;
+        anchor=result.Value.Latest;query="";action="IMPORTED";
+        await Load();
+        message=$"السجلات المضافة {result.Value.Added} · تم عرض أحدث تاريخ في الملفات المختارة.";
+    });
+    private Task Export()=>Run(async()=>{
+        await Load();
+        if(report==null||report.Lines.Count==0)return;
+        var path=await Pdf.ArchivePdfAsync(report);
+        await Database.ReadSnapshotAsync(Session.RequireAdministrator);
+        await Pdf.SharePdfAsync(path,report.Title);
+    });
 }

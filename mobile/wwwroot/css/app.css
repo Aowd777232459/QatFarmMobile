@@ -106,3 +106,28 @@ h1:focus{outline:none}
 .awad .pro-tile strong{color:var(--ink)}.awad .pro-tile .pro-positive{color:var(--positive)}.awad .pro-tile .pro-negative{color:var(--danger)}
 .awad .ip-panel label,.awad .pro-accounting td,.awad .pro-accounting th{font-size:.94em}
 .awad .ip-panel :is(select,input,textarea){font-size:max(16px,1em)}
+
+/* Daily and monthly operations */
+.archive-hub{display:grid;gap:13px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.archive-hub .panel,.archive-hub h2{margin:0}.arc-period{padding:16px;border-radius:18px 18px 0 0;background:#22262b;color:white;border-bottom:3px solid #d6ae5e}
+.arc-heading,.arc-toggle,.arc-nav{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.arc-heading>*{min-width:0}.arc-period small{color:#f4d697}.arc-period strong{font-size:1.18em}
+.arc-period button{color:#f5e6c5;background:#33383e;border:1px solid #595c60;border-radius:10px;min-height:44px;font-size:.92em}
+.arc-toggle{background:#16191c;border-radius:12px;padding:4px;margin:15px 0 10px}
+.arc-toggle button{border:none;background:transparent;flex:1;font-weight:bold}
+.arc-toggle button[aria-pressed=true]{background:#edca81;color:#22262b}
+.arc-nav input{flex:1;margin:0;min-width:0}.arc-nav button{width:44px;font-size:1.2em}
+.arc-stats{background:var(--surface);margin-top:-13px;border:1px solid var(--line);border-radius:0 0 18px 18px;display:grid;grid-template-columns:repeat(4,1fr);padding:14px 0}
+.arc-stats div{text-align:center;color:var(--soft);font-size:.79em;padding:0 3px}
+.arc-stats div+div{border-right:1px solid var(--line)}.arc-stats strong{display:block;font-size:1.55em;color:var(--ink)}
+.archive-hub summary{font-weight:bold;cursor:pointer;min-height:42px;color:var(--brand);padding-top:8px}
+.archive-hub .panel small{margin-bottom:8px}.archive-hub .panel a{display:block;margin-top:12px}
+.arc-filters{display:grid;gap:8px;grid-template-columns:1.5fr 1fr}.arc-filters select,.arc-filters input{margin:0}
+.arc-record{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:8px 15px 14px}
+.arc-record summary{list-style:none;color:var(--ink);font-weight:400}
+.arc-record summary>strong{display:block;margin-top:9px}
+.arc-record summary>strong:after{content:"＋";float:left;color:var(--brand)}
+.arc-record[open] summary>strong:after{content:"−"}
+.arc-kind{color:var(--brand);font-size:.84em;background:var(--tint);border-radius:18px;font-weight:bold;padding:3px 10px}
+.arc-field{border-top:1px solid var(--line);margin:9px 0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:8px;padding-top:9px;font-size:.92em}
+.arc-field>span{color:var(--soft)}.arc-field>strong{text-align:left}.arc-field small{font-weight:normal}

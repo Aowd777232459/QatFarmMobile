@@ -56,7 +56,7 @@ if __name__ == "__main__":
     apk = Path(sys.argv[1]) if len(sys.argv)>1 else next(Path("verified").glob("*.apk"))
     print("Testing",apk,adb("shell","getprop","ro.product.cpu.abilist").decode(),flush=True)
     adb("install", "-r", str(apk))
-    adb("shell", "monkey", "-p", "com.qatfarm.mobile", "1")
+    adb("shell", "monkey", "-p", "com.awadsoft.farms", "1")
     create_fixture_owner()
     find_label("لوحة التحكم")
     tap("المزيد")

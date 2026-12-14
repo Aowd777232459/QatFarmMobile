@@ -21,12 +21,13 @@ public sealed class ArchiveEvent
     public string TableName { get; set; }="";
     public string ActionName { get; set; }="";
     public string OccurredUtc { get; set; }="";
+    public int Imported { get; set; }
     public string? OldJson { get; set; }
     public string? NewJson { get; set; }
 }
-public static class LocalArchive
+public static partial class LocalArchive
 {
-    private const string Folder="Download/QatFarmArchive/";
+    private const string Folder="Download/AwadSoftArchive/";
     private const string EnabledKey="QatFarmArchiveEnabled";
     private static readonly SemaphoreSlim ExportGate=new(1,1);
     private static readonly Dictionary<string,(long Size,long Time)> SeenPdf=new();
@@ -54,6 +55,12 @@ public static class LocalArchive
     {
         // All identifiers come from a fixed allow-list and the local table schema.
             c.Execute("CREATE TABLE IF NOT EXISTS ArchiveEvents (EventId TEXT PRIMARY KEY,TableName TEXT NOT NULL,ActionName TEXT NOT NULL,OccurredUtc TEXT NOT NULL,OldJson TEXT,NewJson TEXT)");
+            var prior=c.GetTableInfo("ArchiveEvents").Select(x=>x.Name).ToHashSet();
+            foreach(var flag in new[]{"Published","Imported"})
+                if(!prior.Contains(flag))c.Execute($"ALTER TABLE ArchiveEvents ADD COLUMN {flag} INTEGER NOT NULL DEFAULT 0 CHECK({flag} IN (0,1))");
+            c.Execute("CREATE INDEX IF NOT EXISTS ArchiveByTime ON ArchiveEvents(OccurredUtc)");
+            c.Execute("CREATE INDEX IF NOT EXISTS ArchivePending ON ArchiveEvents(Published,OccurredUtc)");
+            c.Execute("CREATE TABLE IF NOT EXISTS ArchiveReports (Period TEXT PRIMARY KEY,Digest TEXT NOT NULL)");
             c.Execute("CREATE TABLE IF NOT EXISTS ArchiveSeeded (TableName TEXT PRIMARY KEY)");
             foreach(var table in Tables.Keys)
             {
@@ -63,7 +70,7 @@ public static class LocalArchive
                 if(cols.Count==0)continue;
                 string Json(string prefix)=>"json_object("+string.Join(",",cols.Select(x=>L(x)+","+prefix+Q(x)))+")";
                 string Insert(string action,string oldValue,string newValue)=>
-                    "INSERT INTO ArchiveEvents VALUES(lower(hex(randomblob(16))),"+L(table)+","+L(action)+",strftime('%Y-%m-%dT%H:%M:%fZ','now'),"+oldValue+","+newValue+")";
+                    "INSERT INTO ArchiveEvents(EventId,TableName,ActionName,OccurredUtc,OldJson,NewJson) VALUES(lower(hex(randomblob(16))),"+L(table)+","+L(action)+",strftime('%Y-%m-%dT%H:%M:%fZ','now'),"+oldValue+","+newValue+")";
                 foreach(var op in new[]{"INSERT","UPDATE","DELETE"})
                 {
                     var trigger=Q("Archive_"+table+"_"+op);
@@ -73,7 +80,7 @@ public static class LocalArchive
                 }
                 if(c.ExecuteScalar<int>("SELECT COUNT(*) FROM ArchiveSeeded WHERE TableName=?",table)==0)
                 {
-                    c.Execute("INSERT INTO ArchiveEvents SELECT lower(hex(randomblob(16))),"+L(table)+",'SNAPSHOT',strftime('%Y-%m-%dT%H:%M:%fZ','now'),NULL,"+Json("")+" FROM "+Q(table));
+                    c.Execute("INSERT INTO ArchiveEvents(EventId,TableName,ActionName,OccurredUtc,OldJson,NewJson) SELECT lower(hex(randomblob(16))),"+L(table)+",'SNAPSHOT',strftime('%Y-%m-%dT%H:%M:%fZ','now'),NULL,"+Json("")+" FROM "+Q(table));
                     c.Execute("INSERT INTO ArchiveSeeded VALUES(?)",table);
                 }
             }
@@ -90,14 +97,14 @@ public static class LocalArchive
         }
     }
     public static async Task<int> PendingAsync(SQLiteAsyncConnection db)=>
-        await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM ArchiveEvents");
+        await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM ArchiveEvents WHERE Published=0");
 
     // A backup can contain an old outbox as well as application tables. Validate
     // that data independently: imported events must never turn credentials or
     // unknown columns into files in the public Downloads folder.
     internal static void ValidateEvent(SQLiteConnection db,ArchiveEvent e)
     {
-        if(!Tables.TryGetValue(e.TableName,out var table) || !Guid.TryParseExact(e.EventId,"N",out _) ||
+        if(e.Imported is not (0 or 1) || !Tables.TryGetValue(e.TableName,out var table) || !Guid.TryParseExact(e.EventId,"N",out _) ||
            !DateTimeOffset.TryParseExact(e.OccurredUtc,"yyyy-MM-dd'T'HH:mm:ss.fff'Z'",CultureInfo.InvariantCulture,
                DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out _))
             throw new InvalidDataException("عملية أرشيف غير صالحة؛ لم تُنشر بياناتها خارج التطبيق.");
@@ -135,43 +142,12 @@ public static class LocalArchive
         {
             token.ThrowIfCancellationRequested();
             if(!Enabled)return;
-            var batch=new List<ArchiveEvent>();
-            await db.RunInTransactionAsync(c=>{
-                batch=c.Query<ArchiveEvent>("SELECT * FROM ArchiveEvents ORDER BY rowid LIMIT 200");
-                foreach(var e in batch)ValidateEvent(c,e);
-            });
-            await WriteAsync("README.txt","text/plain","",Encoding.UTF8.GetBytes(
-                "أرشيف محاسبة المزرعة — ملفات العمليات والفواتير بصيغة HTML، ونسخ الفواتير والتقارير المولدة بصيغة PDF. الأرشيف ليس قاعدة استعادة. احتفظ بنسخة احتياطية مستقلة. يحتوي بيانات مالية وشخصية؛ احمِ الوصول إليه."),token);
-            var invoiceIds=new HashSet<long>();
-            foreach(var e in batch)
-            {
-                token.ThrowIfCancellationRequested();
-                var stamp=e.OccurredUtc.Replace(":","").Replace(".","").Replace("-","");
-                var bytes=Encoding.UTF8.GetBytes(Render(e));
-                var hash=Convert.ToHexString(SHA256.HashData(bytes)).Substring(0,16);
-                var filename=stamp+"-"+e.TableName+"-"+e.EventId+"-"+hash+".html";
-                await WriteAsync(filename,"text/html","Operations/",bytes,token);
-                foreach(var id in InvoiceIds(e))invoiceIds.Add(id);
-            }
-            foreach(var id in invoiceIds)
-            {
-                var html=await InvoiceHtmlAsync(db,id);
-                if(html is null)continue;
-                var bytes=Encoding.UTF8.GetBytes(html);
-                var hash=Convert.ToHexString(SHA256.HashData(bytes)).Substring(0,16);
-                await WriteAsync("Invoice-"+id+"-"+hash+".html","text/html","Invoices/",bytes,token);
-            }
-            // Mark the batch delivered only after both event files and invoice copies succeed.
-            await db.RunInTransactionAsync(c=>{
-                token.ThrowIfCancellationRequested();
-                foreach(var e in batch)c.Execute("DELETE FROM ArchiveEvents WHERE EventId=?",e.EventId);
-                token.ThrowIfCancellationRequested();
-            });
+            await PublishReportsAsync(db,WriteAsync,RemovePriorAsync,token);
             foreach(var file in Directory.EnumerateFiles(FileSystem.CacheDirectory,"*.pdf",SearchOption.TopDirectoryOnly))
             {
                 token.ThrowIfCancellationRequested();
                 var name=Path.GetFileName(file);
-                if(!new[]{"Invoice-","Invoices-","Cultivation-","Analytical-","Journal-"}.Any(p=>name.StartsWith(p,StringComparison.Ordinal)))continue;
+                if(!new[]{"Invoice-","Invoices-","Cultivation-","Analytical-","Journal-","Archive-"}.Any(p=>name.StartsWith(p,StringComparison.Ordinal)))continue;
                 var info=new FileInfo(file);var signature=(info.Length,info.LastWriteTimeUtc.Ticks);
                 if(SeenPdf.TryGetValue(file,out var seen)&&seen==signature)continue;
                 var bytes=await File.ReadAllBytesAsync(file,token);
@@ -236,23 +212,25 @@ public static class LocalArchive
         return html;
     }
     private static string H(string? s)=>WebUtility.HtmlEncode(s??"");
-    private static string Render(ArchiveEvent e)
+    private static async Task RemovePriorAsync(string name,string subfolder,string expected,CancellationToken token)
     {
-        var label=Tables.TryGetValue(e.TableName,out var table)?table.Label:e.TableName;
-        var action=e.ActionName switch{"INSERT"=>"إضافة","UPDATE"=>"تعديل","DELETE"=>"حذف","SNAPSHOT"=>"رصيد البيانات عند تفعيل السجل",_=>e.ActionName};
-        string Section(string title,string? json)
+#if ANDROID
+        if(!OperatingSystem.IsAndroidVersionAtLeast(29)||!Enabled)return;
+        var resolver=Android.App.Application.Context.ContentResolver!;
+        var collection=MediaStore.Downloads.ExternalContentUri!;
+        using var cursor=resolver.Query(collection,new[]{"_id"},"_display_name=? AND relative_path=? AND is_pending=0",
+            new[]{name,Folder+subfolder},null);
+        if(cursor==null || !cursor.MoveToFirst())return;
+        var prior=ContentUris.WithAppendedId(collection,cursor.GetLong(0));
+        using(var source=resolver.OpenInputStream(prior))
         {
-            if(json is null)return "";
-            using var doc=JsonDocument.Parse(json);
-            var b=new StringBuilder("<h2>"+title+"</h2><table>");
-            foreach(var field in doc.RootElement.EnumerateObject())
-                b.Append("<tr><th>").Append(H(field.Name)).Append("</th><td>").Append(H(field.Value.ToString())).Append("</td></tr>");
-            return b.Append("</table>").ToString();
+            if(source==null || Convert.ToHexString(await SHA256.HashDataAsync(source,token))!=expected)return;
         }
-        return "<!doctype html><html lang='ar' dir='rtl'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"+
-            "<title>عواد سوفت — سجل العملية</title><style>body{font:16px sans-serif;margin:20px;color:#202329}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:9px;text-align:right;overflow-wrap:anywhere}th{background:#f2eee4}h1{border-bottom:3px solid #bd984e;padding-bottom:12px}</style>"+
-            "<header>عواد سوفت — Awad Soft</header><h1>"+H(label)+" — "+H(action)+"</h1><p>معرف العملية: "+H(e.EventId)+"</p><p>التاريخ (UTC): "+H(e.OccurredUtc)+"</p>"+
-            Section("البيانات السابقة",e.OldJson)+Section("البيانات بعد العملية",e.NewJson)+"</html>";
+        token.ThrowIfCancellationRequested();
+        if(Enabled)resolver.Delete(prior,null,null);
+#else
+        await Task.CompletedTask;
+#endif
     }
     private static async Task WriteAsync(string name,string mime,string subfolder,byte[] bytes,CancellationToken token)
     {

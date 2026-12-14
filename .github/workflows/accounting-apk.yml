@@ -47,8 +47,8 @@ jobs:
       - name: Sign and verify the release on manual dispatch
         if: github.event_name == 'workflow_dispatch' && inputs.sign_release
         env:
-          AWAD_KEYSTORE: ${{ secrets.AWAD_KEYSTORE }}
-          AWAD_PASSWORD: ${{ secrets.AWAD_PASSWORD }}
+          AWAD_KEYSTORE: ${{ secrets.AWAD_PLUS_KEYSTORE }}
+          AWAD_PASSWORD: ${{ secrets.AWAD_PLUS_PASSWORD }}
         run: |
           set -eu
           tools="$ANDROID_HOME/build-tools/36.0.0"
@@ -60,14 +60,14 @@ jobs:
             exit 1
           fi
           printf '%s' "$AWAD_KEYSTORE" | base64 -d > "$key"
-          apk="AwadSoft-3.1.1-arm64.apk"
-          "$tools/zipalign" -f -P 16 4 mobile/bin/Release/net10.0-android36.0/android-arm64/com.qatfarm.mobile.apk "$aligned"
-          "$tools/apksigner" sign --debuggable-apk-permitted false --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks "$key" --ks-key-alias qatfarm --ks-pass env:AWAD_PASSWORD --key-pass env:AWAD_PASSWORD --out "$apk" "$aligned"
+          apk="AwadSoft-3.1.2-arm64.apk"
+          "$tools/zipalign" -f -P 16 4 mobile/bin/Release/net10.0-android36.0/android-arm64/com.awadsoft.farms.apk "$aligned"
+          "$tools/apksigner" sign --debuggable-apk-permitted false --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks "$key" --ks-key-alias awadplus --ks-pass env:AWAD_PASSWORD --key-pass env:AWAD_PASSWORD --out "$apk" "$aligned"
           "$tools/apksigner" verify --print-certs "$apk" > cert.txt
-          grep -i '88d8591ebce554712fd8aa53dcc470a17339ce0a9bfceeed8dce17a36086b2db' cert.txt
+          grep -i '173d628ac1f0ee91c906957aec19eaf7245edbe36bcf547bc5a5c04d53cfcaef' cert.txt
           "$tools/zipalign" -c -P 16 4 "$apk"
           "$tools/aapt" dump badging "$apk" > manifest.txt
-          grep -F "name='com.qatfarm.mobile' versionCode='311'" manifest.txt
+          grep -F "name='com.awadsoft.farms' versionCode='312'" manifest.txt
           grep -F "native-code: 'arm64-v8a'" manifest.txt
           python3 tests/verify_release.py "$apk"
           sha256sum "$apk" > "$apk.sha256"
@@ -89,17 +89,17 @@ jobs:
           script: |
             python3 tests/android_smoke.py
             python3 tests/android_invoice_pdf.py verified/tests.apk --reset --output verified/android
-            if adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a; then adb uninstall com.qatfarm.mobile && python3 tests/android_smoke.py mobile/bin/Release/net10.0-android36.0/android-arm64/publish/*-Signed.apk; fi
+            if adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a; then adb uninstall com.awadsoft.farms && python3 tests/android_smoke.py mobile/bin/Release/net10.0-android36.0/android-arm64/publish/*-Signed.apk; fi
       - name: Upload Android and PDF verification evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: AwadSoft-3.1.1-android-verification
+          name: AwadSoft-3.1.2-android-verification
           path: verified/android/
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && inputs.sign_release
         with:
-          name: AwadSoft-3.1.1-arm64
+          name: AwadSoft-3.1.2-arm64
           path: AwadSoft-*.apk*
           if-no-files-found: error

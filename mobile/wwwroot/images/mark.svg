@@ -5,4 +5,6 @@
   <path d="M256 404 V237 M145 286 Q180 289 212 306 M145 325 Q180 327 212 344 M367 286 Q332 289 300 306 M367 325 Q332 327 300 344"/>
  </g>
  <path fill="#f6d18a" d="M246 230 Q234 100 382 83 Q365 226 246 230 M230 232 Q126 224 118 133 Q218 136 230 232"/>
+ <circle cx="155" cy="145" r="57" fill="#efcb82" stroke="#202329" stroke-width="9"/>
+ <path d="M130 145h50m-25 -25v50" stroke="#202329" stroke-width="16" stroke-linecap="round"/>
 </svg>
