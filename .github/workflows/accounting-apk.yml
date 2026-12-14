@@ -43,7 +43,12 @@ jobs:
       - name: Install PDF verification tools
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - name: Build ARM64 Release
-        run: dotnet publish mobile -c Release -r android-arm64
+        run: |
+          dotnet publish mobile -c Release -r android-arm64
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging mobile/bin/Release/net10.0-android36.0/android-arm64/com.awadsoft.farms.apk > plus-identity.txt
+          grep -F "name='com.awadsoft.farms' versionCode='312' versionName='3.1.2'" plus-identity.txt
+          grep -F "application-label-ar:'عواد سوفت بلس — Awad Soft'" plus-identity.txt
+          grep -F "native-code: 'arm64-v8a'" plus-identity.txt
       - name: Sign and verify the release on manual dispatch
         if: github.event_name == 'workflow_dispatch' && inputs.sign_release
         env:

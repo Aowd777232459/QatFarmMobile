@@ -7,7 +7,7 @@
     android:allowBackup="false"
     android:icon="@mipmap/appicon"
     android:roundIcon="@mipmap/appicon_round"
-    android:label="عواد سوفت — Awad Soft"
+    android:label="عواد سوفت بلس — Awad Soft"
     android:supportsRtl="true"
     android:usesCleartextTraffic="false" />
 </manifest>
