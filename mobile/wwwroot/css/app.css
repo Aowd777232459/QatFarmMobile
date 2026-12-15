@@ -161,3 +161,9 @@ h1:focus{outline:none}
 .shares-breakdown dd:last-child{grid-column:1/-1;font-weight:400;color:#e3e3e3;font-size:.9em}
 @keyframes share-enter{from{opacity:.3;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.shares-hero{animation:none}.shares-choices button{transition:none}}
+
+.update-brand{display:flex;align-items:center;gap:14px;padding:6px 0 16px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.update-brand h2{margin:0}.update-brand small{letter-spacing:.09em}
+.update-panel progress{width:100%;height:12px;accent-color:var(--gold);margin-top:16px}
+.update-panel .setting-row{flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.update-panel .alert{margin:14px 0 4px;line-height:1.85}

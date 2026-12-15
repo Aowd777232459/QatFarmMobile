@@ -9,8 +9,8 @@
     <Nullable>enable</Nullable>
     <ApplicationTitle>عواد سوفت بلس — Awad Soft</ApplicationTitle>
     <ApplicationId>com.awadsoft.farms</ApplicationId>
-    <ApplicationDisplayVersion>3.1.3</ApplicationDisplayVersion>
-    <ApplicationVersion>314</ApplicationVersion>
+    <ApplicationDisplayVersion>3.1.4</ApplicationDisplayVersion>
+    <ApplicationVersion>315</ApplicationVersion>
     <SupportedOSPlatformVersion>24.0</SupportedOSPlatformVersion>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <AndroidUseAapt2>true</AndroidUseAapt2>
@@ -23,6 +23,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="$(AwadChannelKeyFile)" LogicalName="Awad.Channel" Condition="'$(AwadChannelKeyFile)' != ''" />
     <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#202329" BaseSize="512,512" />
     <MauiSplashScreen Include="wwwroot/images/mark.svg" Color="#202329" BaseSize="512,512" />
     <MauiImage Include="Resources\Images\*" />

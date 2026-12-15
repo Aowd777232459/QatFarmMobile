@@ -21,6 +21,11 @@ public static class MauiProgram
         builder.Services.AddSingleton<QatFarmService>();
         builder.Services.AddSingleton<MobilePdfService>();
         builder.Services.AddSingleton<BackupService>();
+        builder.Services.AddSingleton(_ => new UpdateFeed(new HttpClient(new HttpClientHandler
+        {
+            AllowAutoRedirect = false, UseCookies = false
+        })));
+        builder.Services.AddSingleton<AppUpdate>();
         return builder.Build();
     }
 }

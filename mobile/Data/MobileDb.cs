@@ -229,6 +229,12 @@ public sealed class MobileDb
         finally {_gate.Release();}
     }
 
+    public Task SaveBeforeUpdateAsync(AppSession session) => MaintainAsync(async db =>
+    {
+        await db.RunInTransactionAsync(session.RequireAdministrator);
+        await SavePrivateAsync(db, "upgrade");
+    });
+
     public async Task CheckAsync()
     {
         await ReadSnapshotAsync(c=>{Integrity.Schema(c);Integrity.Financial(c);});

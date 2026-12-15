@@ -6,3 +6,8 @@
 *.apk
 *.aab
 __pycache__/
+
+*.p12
+*.pfx
+channel.key
+*.apk.enc

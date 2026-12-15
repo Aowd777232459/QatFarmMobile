@@ -1,0 +1,121 @@
+@page "/update"
+@implements IDisposable
+@inject AppUpdate Updater
+@inject AppSession Session
+
+<h1>@Theme.Title("Update")</h1>
+@if (!Session.IsAdmin)
+{
+    <p>تحديث التطبيق متاح للمدير.</p>
+}
+else
+{
+    <section class="panel update-panel">
+        <div class="update-brand">
+            <img src="images/mark.svg" alt="" width="48" height="48" />
+            <div><h2>عواد سوفت بلس</h2><small lang="en">Awad Soft</small></div>
+        </div>
+        <div class="setting-row"><span>الإصدار المثبّت</span><strong dir="ltr">@AppUpdate.Version · @AppUpdate.Build</strong></div>
+        @if (release is not null)
+        {
+            <div class="setting-row"><span>التحديث المتاح</span><strong dir="ltr">@release.Version · @release.Build</strong></div>
+            <div class="setting-row"><span>حجم التنزيل</span><span>@((release.Bytes / 1000000m).ToString("N1")) ميغابايت</span></div>
+        }
+        @if (message.Length != 0)
+        {
+            <div class="alert @(failed ? "danger" : "success")" role="status">@message</div>
+        }
+        @if (busy)
+        {
+            @if (downloading)
+            {
+                <progress max="100" value="@percent" aria-label="تقدّم التحميل"></progress>
+                <div role="status">@(percent == 100 ? "جارٍ التحقق من الملف وتجهيز التحديث…" : $"جارٍ التنزيل · {percent}٪")</div>
+            }
+            else { <div role="status">جارٍ البحث عن تحديث…</div> }
+            <button class="btn ghost full" @onclick="Cancel">إلغاء</button>
+        }
+        else
+        {
+            @if (permission)
+            {
+                <button class="btn full" @onclick="Allow">فتح إذن التثبيت في أندرويد</button>
+            }
+            @if (release is not null)
+            {
+                <button class="btn primary full" @onclick="()=>RunAsync(true)">@(ready ? "متابعة التثبيت" : "تنزيل التحديث وتثبيته")</button>
+            }
+            <button class="btn full @(release is null ? "primary" : "ghost")" @onclick="()=>RunAsync(false)">التحقق من التحديثات</button>
+        }
+    </section>
+    <section class="panel">
+        <h2>حماية حساباتك</h2>
+        <p>يتحقق بلس من توقيع الملف ويحفظ نقطة استعادة محلية قبل فتح المثبّت. اختر «تحديث» في أندرويد واحتفظ بالتطبيق الحالي.</p>
+        <small>عند طلبك يتصل بلس بمستودع عواد سوفت على GitHub دون إرسال سجلات المزرعة.</small>
+    </section>
+}
+@code {
+    private AppRelease? release;
+    private CancellationTokenSource? operation;
+    private bool busy, downloading, ready, permission, failed, disposed;
+    private int percent;
+    private string message = "";
+
+    private void Cancel() => operation?.Cancel();
+    private void Allow()
+    {
+        try { AppUpdate.OpenPermission(); }
+        catch { failed=true; message="افتح إعدادات الهاتف ثم تثبيت التطبيقات غير المعروفة واختر عواد سوفت بلس."; }
+    }
+
+    private async Task RunAsync(bool install)
+    {
+        if (busy || !Session.IsAdmin || (install && release is null)) return;
+        using var source = new CancellationTokenSource();
+        operation=source;
+        busy=true;
+        downloading=install;
+        percent=0;
+        message="";
+        failed=permission=false;
+        try
+        {
+            if (!install)
+            {
+                release=null;
+                ready=false;
+                release=await Updater.CheckAsync(source.Token);
+                message=release is null ? "أنت تستخدم أحدث إصدار متاح." : "يتوفر تحديث جديد لبلس.";
+                return;
+            }
+            var progress = new Progress<int>(value =>
+            {
+                if (disposed || operation!=source) return;
+                percent=value;
+                StateHasChanged();
+            });
+            permission=!await Updater.InstallAsync(release!, progress, source.Token);
+            ready=true;
+            message=permission
+                ? "اكتمل التنزيل. اسمح لبلس بتثبيت التطبيقات من هذا المصدر، ثم ارجع واضغط «متابعة التثبيت»."
+                : "حُفظت نقطة الاستعادة. أكّد التحديث في شاشة أندرويد. إذا ألغيت يمكنك المتابعة من هنا.";
+        }
+        catch (OperationCanceledException) when (source.IsCancellationRequested) { message="أُلغيت العملية."; }
+        catch (Exception ex)
+        {
+            failed=true;
+            message=ex switch
+            {
+                HttpRequestException or OperationCanceledException => "تعذّر الاتصال بخدمة التحديث. تحقق من الإنترنت وأعد المحاولة.",
+                InvalidDataException or EndOfStreamException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException or KeyNotFoundException or FormatException
+                    => "لم يجتز التحديث فحص السلامة. لم يُفتح المثبّت.",
+                IOException => "تعذّر حفظ الملف. تحقّق من المساحة المتاحة ثم أعد المحاولة.",
+                UnauthorizedAccessException => "سجّل الدخول مجددًا بحساب المدير.",
+                InvalidOperationException e when e.InnerException is not null => e.Message,
+                _ => "تعذّر إكمال التحديث. راجع إذن التثبيت وأعد المحاولة."
+            };
+        }
+        finally { busy=false; operation=null; }
+    }
+    public void Dispose() { disposed=true; Cancel(); }
+}

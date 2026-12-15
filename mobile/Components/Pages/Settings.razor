@@ -39,7 +39,8 @@
 }
 <div class="panel">
  <h2>معلومات التطبيق</h2>
- <div class="setting-row"><span>الإصدار</span><strong>3.1.2</strong></div>
+ <div class="setting-row"><span>الإصدار</span><strong dir="ltr">@AppUpdate.Version · @AppUpdate.Build</strong></div>
+ @if(Session.IsAdmin){<a class="btn primary" href="/update">تحديث التطبيق</a>}
  <div class="actions"><a class="btn ghost" href="/privacy">سياسة الخصوصية</a></div>
 </div>
 @code {

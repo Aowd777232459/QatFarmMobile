@@ -19,11 +19,11 @@ assert "Signer #1 certificate SHA-256 digest: 173d628ac1f0ee91c906957aec19eaf724
 assert "Number of signers: 1" in cert and "Verified using v2 scheme (APK Signature Scheme v2): true" in cert
 run("zipalign", "-c", "-P", "16", "4")
 info = run("aapt", "dump", "badging")
-assert "package: name='com.awadsoft.farms' versionCode='314' versionName='3.1.3'" in info
+assert "package: name='com.awadsoft.farms' versionCode='315' versionName='3.1.4'" in info
 assert "native-code: 'arm64-v8a'" in info and "application-debuggable" not in info
 assert "targetSdkVersion:'36'" in info and "application-label-ar:'عواد سوفت بلس — Awad Soft'" in info
 manifest = subprocess.check_output([sdk/"aapt","dump","xmltree",apk,"AndroidManifest.xml"],text=True)
-for label in ["ZakatReceiver", "BOOT_COMPLETED", "MY_PACKAGE_REPLACED", "POST_NOTIFICATIONS"]:
+for label in ["REQUEST_INSTALL_PACKAGES", "com.awadsoft.farms.fileProvider", "ZakatReceiver", "BOOT_COMPLETED", "MY_PACKAGE_REPLACED", "POST_NOTIFICATIONS"]:
     assert label in manifest
 with zipfile.ZipFile(apk) as package:
     assert not package.testzip()

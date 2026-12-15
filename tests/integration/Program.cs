@@ -68,6 +68,10 @@ var newReceipt = AnalyticalCollections.Build([original],await service.InvoiceRec
 Assert(priorSale.Total==200 && newReceipt.Total==50,"previous period receipt double count");
 Console.WriteLine("PASS earlier invoice, later collection and year cutoff");
 Console.WriteLine("PASS atomic invoices, archive, mixed receipts, collection, zakat, settlement and ledger");
+await store.SaveBeforeUpdateAsync(login);
+using(var check=new SQLiteConnection(store.Snapshots().Single(x=>Path.GetFileName(x).StartsWith("upgrade-")), SQLiteOpenFlags.ReadOnly))
+    Assert(check.Table<SalesInvoice>().Count()==1 && check.Table<SalesInvoiceItem>().Count()==2,"preinstall snapshot");
+await Reject<UnauthorizedAccessException>(()=>store.SaveBeforeUpdateAsync(new AppSession(store)));
 var snapshot=await store.CreateBackupSnapshotAsync();
 await Reject<SQLiteException>(()=>store.ReplaceDatabaseAsync(new MemoryStream([1,2,3])));
 var bad=snapshot+".bad";
@@ -155,6 +159,7 @@ Assert(wrapped.All(l=>l.Length<=40) && string.Concat(wrapped).Replace(" ","")==d
 Console.WriteLine("PASS Arabic line wrapping");
 await ArchiveChecks.RunAsync();
 await DashboardChecks.RunAsync();
+await UpdateChecks.RunAsync();
 await AccountingSafety.RunAsync();
 await RecoverySafety.RunAsync(snapshot);
 class TriggerName{public string Name{get;set;}="";}
