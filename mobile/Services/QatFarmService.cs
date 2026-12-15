@@ -26,13 +26,18 @@ public sealed class QatFarmService
     // or of a different account restored into the same numeric user ID.
     private Task WriteAsync(Action<SQLiteConnection> action) => _db.WriteAsync(db =>
     {
+        RequireCurrentUser(db);
+        action(db);
+    });
+
+    private void RequireCurrentUser(SQLiteConnection db)
+    {
         var user = _session.CurrentUser ?? throw new InvalidOperationException("سجّل الدخول قبل حفظ البيانات.");
         var current = db.Find<AppUser>(user.Id);
         if (current is null || current.IsDeleted || !current.IsActive || current.Role!=user.Role ||
             current.Email!=user.Email || current.PasswordHash!=user.PasswordHash || current.PasswordSalt!=user.PasswordSalt)
             throw new InvalidOperationException("تغيّر الحساب أو صلاحياته. سجّل الدخول من جديد.");
-        action(db);
-    });
+    }
     private static void CheckPayment(decimal amount,PaymentMethod method)
     {
         if(amount<=0 || !ValidMoney(amount) || method is not (PaymentMethod.Cash or PaymentMethod.Transfer))
@@ -661,6 +666,7 @@ public sealed class QatFarmService
         DashboardSummary? result=null;
         await _db.ReadSnapshotAsync(db =>
         {
+            RequireCurrentUser(db);
             var invoiceRows=db.Table<SalesInvoice>().Where(i=>!i.IsDeleted && i.Status==InvoiceStatus.Posted).ToList();
             var cultivationRows=db.Table<CultivationExpense>().Where(c=>!c.IsDeleted).ToList();
             var customers=db.Table<Customer>().Where(c=>!c.IsDeleted).ToList();
@@ -672,6 +678,7 @@ public sealed class QatFarmService
                 unallocatedReceipts.Where(p=>p.CustomerId==c.Id).Sum(p=>p.Amount)));
             result=new DashboardSummary
             {
+                Shares=_session.CanRecordPayments ? DashboardShares.Read(db,today,invoiceRows,cultivationRows) : [],
                 SalesToday=invoices.Where(i=>i.InvoiceDate.Date==today).Sum(i=>i.GrossAmount),
                 SalesYear=invoices.Sum(i=>i.GrossAmount),
                 NetYear=invoices.Sum(i=>i.NetAmount)-cultivation.Sum(c=>c.Amount),

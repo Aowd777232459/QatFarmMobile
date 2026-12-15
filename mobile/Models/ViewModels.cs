@@ -65,6 +65,7 @@ public sealed class CultivationExpenseRow
 
 public sealed class DashboardSummary
 {
+    public IReadOnlyList<DashboardShares> Shares { get; init; } = [];
     public decimal SalesToday { get; set; }
     public decimal SalesYear { get; set; }
     public decimal NetYear { get; set; }

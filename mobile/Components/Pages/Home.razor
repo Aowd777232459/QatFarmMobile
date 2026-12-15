@@ -1,6 +1,8 @@
 @page "/"
 @inject QatFarmService Service
 @inject AppSession Session
+@inject QatFarm.Mobile.Data.MobileDb Database
+@implements IDisposable
 
 <div class="page-head accounting-page-head">
  <h1>@Theme.Title("Home")</h1>
@@ -14,10 +16,14 @@
 
 @if (summary is null)
 {
- <div class="loading">جارٍ التحميل...</div>
+ @if(loading){<div class="loading">جارٍ التحميل...</div>}
 }
 else
 {
+ @if(Session.CanRecordPayments)
+ {
+  <ShareBanner Farms="summary.Shares"/>
+ }
  <section class="overview">
   <div class="setting-row"><span>مبيعات اليوم</span><small>@DateTime.Today.ToString("yyyy/MM/dd")</small></div>
   <strong dir="ltr">@summary.SalesToday.ToString("N2") <small>ر.ي</small></strong>
@@ -29,7 +35,7 @@ else
    <div class="stat-card"><span>@stat.Label</span><strong>@stat.Value.ToString("N2")</strong><small>@ArabicNumbers.MoneyWords(stat.Value)</small></div>
   }
  </div>
- <a href="/zakat" class="summary-strip">الزكاة المعلقة · @ArabicNumbers.Money(summary.PendingZakat) ←</a>
+ @if(!Session.CanRecordPayments){<a href="/zakat" class="summary-strip">الزكاة المعلقة · @ArabicNumbers.Money(summary.PendingZakat) ←</a>}
  @if (summary.OverdueDebtCount > 0)
  {
   <div class="alert danger">ديون متأخرة: @ArabicNumbers.Count(summary.OverdueDebtCount)</div>
@@ -49,16 +55,34 @@ else
 @code {
  private DashboardSummary? summary;
  private string? error;
- private bool loading;
+ private bool loading,refreshRequested,disposed;
 
- protected override Task OnInitializedAsync() => LoadAsync();
+ protected override Task OnInitializedAsync()
+ {
+  Database.Committed += OnCommit;
+  return LoadAsync();
+ }
+ private void OnCommit()=>_ = InvokeAsync(async ()=>
+ {
+  if (disposed) return;
+  await LoadAsync();
+  if(!disposed) StateHasChanged();
+ });
  private async Task LoadAsync()
  {
-  if (loading) return;
-  loading = true; error = null;
-  try { summary = await Service.GetDashboardAsync(); }
-  catch (Exception ex) { summary = new DashboardSummary(); error = ex.Message; }
-  finally { loading = false; }
+  if(loading){refreshRequested=true;return;}
+  loading=true;
+  try
+  {
+   do
+   {
+    refreshRequested=false;
+    error=null;
+    try { summary=await Service.GetDashboardAsync(); }
+    catch (Exception ex) { summary=null;error=ex.Message; }
+   } while(refreshRequested && !disposed);
+  }
+  finally { loading=false; }
  }
- private static string Money(decimal value) => $"{value:N2} ر.ي";
+ public void Dispose(){disposed=true;Database.Committed-=OnCommit;}
 }

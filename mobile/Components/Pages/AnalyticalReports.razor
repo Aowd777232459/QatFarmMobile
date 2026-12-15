@@ -143,7 +143,14 @@ else
     private bool loaded,busy;
     private List<SettlementLine> rows=[];
     private static string M(decimal amount)=>amount.ToString("N2")+" — "+FarmSettlement.Words(amount);
-    protected override async Task OnInitializedAsync(){if(Session.CanRecordPayments)farms=await Service.GetFarmsAsync();}
+    [SupplyParameterFromQuery(Name="farm")] public long? SelectedFarm { get; set; }
+    protected override async Task OnInitializedAsync()
+    {
+        if(!Session.CanRecordPayments)return;
+        farms=await Service.GetFarmsAsync();
+        if(SelectedFarm is long id && farms.Any(f=>f.Id==id))
+            await ChangeFarm(new ChangeEventArgs{Value=id.ToString(CultureInfo.InvariantCulture)});
+    }
     private async Task ChangeFarm(ChangeEventArgs e){
         if(busy)return;
         loaded=false;policy=null;report=null;message="";

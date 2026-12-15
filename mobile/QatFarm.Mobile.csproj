@@ -9,8 +9,8 @@
     <Nullable>enable</Nullable>
     <ApplicationTitle>عواد سوفت بلس — Awad Soft</ApplicationTitle>
     <ApplicationId>com.awadsoft.farms</ApplicationId>
-    <ApplicationDisplayVersion>3.1.2</ApplicationDisplayVersion>
-    <ApplicationVersion>313</ApplicationVersion>
+    <ApplicationDisplayVersion>3.1.3</ApplicationDisplayVersion>
+    <ApplicationVersion>314</ApplicationVersion>
     <SupportedOSPlatformVersion>24.0</SupportedOSPlatformVersion>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <AndroidUseAapt2>true</AndroidUseAapt2>

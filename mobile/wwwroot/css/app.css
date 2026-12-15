@@ -131,3 +131,33 @@ h1:focus{outline:none}
 .arc-kind{color:var(--brand);font-size:.84em;background:var(--tint);border-radius:18px;font-weight:bold;padding:3px 10px}
 .arc-field{border-top:1px solid var(--line);margin:9px 0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:8px;padding-top:9px;font-size:.92em}
 .arc-field>span{color:var(--soft)}.arc-field>strong{text-align:left}.arc-field small{font-weight:normal}
+
+/* The dashboard carousel uses one snapshot and reserves room for large Arabic values. */
+.shares{background:linear-gradient(132deg,#292e35,#1c2025 75%);border:1px solid #383d43;border-radius:21px;color:#fff;margin-bottom:14px;box-shadow:0 7px 16px #14191f18;overflow:hidden}
+.shares-top,.shares-title,.shares-footer{display:flex;align-items:center;gap:12px;justify-content:space-between}
+.shares-top{padding:8px 16px 4px;border-bottom:1px solid #ffffff18;min-height:57px}
+.shares-top>span{font-size:.96em;font-weight:700;color:#f0eee9}
+.shares-top select{max-width:80%;margin:0;min-height:44px;flex:1;padding:3px 10px;background:#30363d;color:#fff;border:1px solid #ffffff30;color-scheme:dark}
+.shares button{border:none;background:none;cursor:pointer;min-height:44px}
+.shares .shares-pause{display:grid;place-items:center;min-width:44px;color:var(--gold);border-radius:50%;background:#ffffff0b;border:1px solid #ffffff24}
+.shares-pause svg{width:19px;height:19px}
+.shares-hero{position:relative;isolation:isolate;padding:14px 17px 11px;animation:share-enter .34s ease-out}
+.shares-hero:before{content:"";pointer-events:none;z-index:-1;position:absolute;inset:0;background:repeating-radial-gradient(ellipse 155px 115px at -30px 110%,transparent 0 8px,#f5ce7f22 9px,transparent 10px 15px);mask-image:linear-gradient(90deg,black,transparent 60%)}
+.shares-title{justify-content:flex-start}.shares-title h2{margin:0;line-height:1.5;font-size:1.12em}
+.shares-title small,.shares .shares-note{color:#d4d8dc;font-size:.87em}
+.shares-icon{display:grid;place-items:center;background:#373735;border:1px solid #f4d38c47;border-radius:14px;flex:none;width:46px;height:46px;color:var(--gold)}
+.shares-icon svg{width:30px;height:30px}
+.shares-amount{display:block;color:var(--gold);margin:.15em 0 .05em;font-size:clamp(1.7em,8.4vw,2.35em);font-variant-numeric:tabular-nums;line-height:1.48}
+.shares-amount span{font-size:.45em;white-space:nowrap}.shares-words{min-height:3.4em;margin:0;font-size:.95em;color:#fafafa}
+.shares-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:0 11px;background:#14181d;padding:4px;border-radius:15px}
+.shares-choices button{border-radius:11px;padding:6px 2px;font-size:.9em;color:#e1e4e8;transition:background-color .2s}
+.shares-choices button[aria-pressed=true]{background:var(--gold);color:#1d2024}
+.shares-choices bdi{font-size:.98em;display:block;font-weight:bold;line-height:1.55}
+.shares-footer{padding:3px 17px 4px;flex-wrap:wrap;gap:0 12px}
+.shares-footer button,.shares a{color:var(--gold);font-weight:700;font-size:.91em;padding:0;display:inline-flex;align-items:center;min-height:44px}
+.shares-note,.shares-report{margin:0 17px 12px}.shares-breakdown{margin:0 17px 11px}
+.shares-breakdown>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:2px 8px;padding:10px 0;border-top:1px solid #ffffff21}
+.shares-breakdown dd{margin:0;font-weight:700;color:var(--gold)}
+.shares-breakdown dd:last-child{grid-column:1/-1;font-weight:400;color:#e3e3e3;font-size:.9em}
+@keyframes share-enter{from{opacity:.3;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.shares-hero{animation:none}.shares-choices button{transition:none}}

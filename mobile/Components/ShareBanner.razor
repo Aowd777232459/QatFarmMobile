@@ -1,0 +1,136 @@
+@implements IDisposable
+
+<section class="shares" aria-label="حصص الأرباح والزكاة">
+ <div class="shares-top">
+  @if (Farms.Count>1)
+  {
+   <select aria-label="المزرعة المعروضة في شريط الحصص" @bind="selected" @bind:after="ChooseFarm">
+    <option value="0">كل المزارع</option>
+    @foreach (var farm in Farms) { <option value="@farm.FarmId">@farm.FarmName</option> }
+   </select>
+  }
+  else { <span>@(Farms.Count==1 ? current.FarmName : "حصص الأرباح والزكاة")</span> }
+  <button type="button" class="shares-pause" @onclick="Toggle" aria-label="@(paused?"تشغيل التبديل التلقائي":"إيقاف التبديل مؤقتًا")">
+   <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+    @if(paused){<path d="M6 3l15 9-15 9z"/>}else{<path d="M5 4h5v16H5zm9 0h5v16h-5z"/>}
+   </svg>
+  </button>
+ </div>
+ <div class="shares-hero" @key="(current.FarmId,index)" aria-live="@(paused?"polite":"off")">
+  <div class="shares-title">
+   <span class="shares-icon">
+    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+     @switch(index)
+     {
+      case 0:
+       <circle cx="16" cy="10" r="5.5"/><path d="M5 27c0-11 22-11 22 0M12 20l4 5 4-5"/>
+       break;
+      case 1:
+       <circle cx="12" cy="11" r="5"/><path d="M3 26c0-10 18-10 18 0M21 6a5 5 0 0 1 0 10m2 4c4 1 6 3 6 6"/>
+       break;
+      default:
+       <path d="M3 19h5l5-3h6a2.5 2.5 0 0 1 0 5h-5m6 0 6-3a2.2 2.2 0 0 1 2 4l-10 6H9l-6-3M16 13C13 11 7 7 10 4c2-2 4-1 6 1 2-2 4-3 6-1 3 3-3 7-6 9Z"/>
+       break;
+     }
+    </svg>
+   </span>
+   <div><h2>@Titles[index]</h2>
+    <small>@Caption</small>
+   </div>
+  </div>
+  @if (Available(index))
+  {
+   <strong class="shares-amount"><bdi dir="ltr">@Digits(Value(index))</bdi> <span>ر.ي</span></strong>
+   <div class="shares-words">@ArabicNumbers.MoneyWords(Value(index))</div>
+  }
+  else
+  {
+   <p class="shares-words">تظهر الحصة بعد اعتماد اتفاق التصفية للمزرعة.</p>
+  }
+ </div>
+ <div class="shares-choices" role="group" aria-label="اختر المبلغ">
+  @for(int n=0;n<3;n++)
+  {
+   int slot=n;
+   <button type="button" aria-pressed="@(index==slot?"true":"false")" @onclick="()=>Choose(slot)">
+    <span>@Names[slot]</span>
+    <bdi dir="ltr">@(Available(slot)?Digits(Value(slot)):"—")</bdi>
+   </button>
+  }
+ </div>
+ <div class="shares-footer">
+  @if(current.Agreements>0)
+  {
+   <button type="button" aria-expanded="@(expanded?"true":"false")" @onclick="()=>expanded=!expanded">@(expanded?"إخفاء التفاصيل":"تفاصيل التقسيم")</button>
+  }
+  else if(Farms.Count==0){<a href="/farms">إضافة مزرعة</a>}
+  else{<a href="@ReportLink">إعداد التصفية</a>}
+  <a href="/zakat">سجل الزكاة</a>
+ </div>
+ @if (Farms.Count>1 && selected==0 && current.Agreements<Farms.Count)
+ {
+  <small class="shares-note">الحصص للاتفاقات المعتمدة فقط (@current.Agreements من @Farms.Count). الزكاة تشمل كل المزارع.</small>
+ }
+ @if(expanded && current.Agreements>0)
+ {
+  <dl class="shares-breakdown">
+   @foreach (var part in Breakdown)
+   {
+    <div><dt>@part.Label</dt><dd><bdi dir="ltr">@Digits(part.Amount)</bdi> ر.ي</dd><dd>@ArabicNumbers.MoneyWords(part.Amount)</dd></div>
+   }
+  </dl>
+  <small class="shares-note">تُحسب الحصص بعد استرداد خسائر التربية. راجع التحصيل والسيولة قبل الصرف.</small>
+  <a class="shares-report" href="@ReportLink">فتح تقرير التصفية وجاري الشريك</a>
+ }
+</section>
+
+@code {
+ [Parameter,EditorRequired] public IReadOnlyList<DashboardShares> Farms { get; set; } = [];
+ private static readonly string[] Names=["المالك","الشريك","الزكاة"];
+ private static readonly string[] Titles=["حصة المالك","حصة الشريك","الزكاة المعلّقة"];
+ private DashboardShares current=null!;
+ private long selected;
+ private int index;
+ private bool paused,expanded,disposed;
+ private static readonly TimeSpan Interval=TimeSpan.FromSeconds(6);
+ private readonly PeriodicTimer clock=new(Interval);
+ private string ReportLink=>current.FarmId==0?"/analytical-reports":$"/analytical-reports?farm={current.FarmId}";
+ private string Caption=>index==2?"المستحق حتى اليوم":current.Agreements==0?"لم يُعتمد اتفاق بعد":
+    index==1?"قبل السلف والدفعات":current.StartDate is DateTime start?$"الملكية والمناصفة منذ {start:yyyy/MM/dd}":"الملكية والمناصفة منذ بدء الاتفاقات";
+ private bool Available(int slot)=>slot==2 || current.Agreements>0;
+ private decimal Value(int slot)=>slot switch {0=>current.OwnerRight,1=>current.PartnerRight,_=>current.PendingZakat};
+ private static string Digits(decimal n)=>n.ToString("N2",CultureInfo.InvariantCulture);
+ private (string Label,decimal Amount)[] Breakdown=>[
+    ("خسائر التربية المستردّة",current.Recovered),
+    ("العائد القابل للتوزيع",current.Distributable),
+    ("الملكية الخاصة",current.PrivateRight),
+    ("حق المناصفة للمالك",current.HalfRight),
+    ("إجمالي حصة المالك",current.OwnerRight),
+    ("حصة الشريك قبل المقاصة",current.PartnerRight),
+    (current.PartnerBalance<0?"جاري الشريك · عليه":"جاري الشريك · له",Math.Abs(current.PartnerBalance)),
+    ("الزكاة المعلّقة",current.PendingZakat)];
+ protected override void OnParametersSet()
+ {
+    if(Farms.Count==1)selected=Farms[0].FarmId;
+    if(!Farms.Any(f=>f.FarmId==selected))selected=0;
+    ChooseFarm();
+ }
+ private void ChooseFarm()
+ {
+    current=Farms.FirstOrDefault(f=>f.FarmId==selected)??DashboardShares.Total(Farms);
+    if(current.Agreements==0){index=2;expanded=false;}
+ }
+ protected override void OnInitialized()=>_ = RotateAsync();
+ private void Choose(int slot){index=slot;clock.Period=Interval;}
+ private void Toggle(){paused=!paused;clock.Period=Interval;}
+ private async Task RotateAsync()
+ {
+    while(await clock.WaitForNextTickAsync())
+    {
+        if(disposed || paused || expanded)continue;
+        index=(index+1)%3;
+        StateHasChanged();
+    }
+ }
+ public void Dispose(){disposed=true;clock.Dispose();}
+}

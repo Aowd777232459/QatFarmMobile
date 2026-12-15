@@ -16,10 +16,25 @@ public sealed class MobileDb
     private Task? _archiveTask;
     public string DatabasePath {get;}=Path.Combine(FileSystem.AppDataDirectory, "QatFarmMobile.db3");
     public event Action? Replaced;
+    public event Action? Committed;
+
+    private void NotifyCommitted()
+    {
+        // Dispatch only after releasing the database gate. A view going away
+        // must never turn an already committed invoice into a failed save.
+        if (Committed is not { } handlers) return;
+        foreach (Action handler in handlers.GetInvocationList())
+            try { handler(); }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceWarning(ex.Message); }
+    }
 
     // Financial operations share a gate with restore. A queued write must never
     // apply old screen state to a database that was replaced while it waited.
-    public Task WriteAsync(Action<SQLiteConnection> apply) => MaintainAsync(db=>db.RunInTransactionAsync(apply));
+    public async Task WriteAsync(Action<SQLiteConnection> apply)
+    {
+        await MaintainAsync(db=>db.RunInTransactionAsync(apply));
+        NotifyCommitted();
+    }
     internal Task ReadSnapshotAsync(Action<SQLiteConnection> read) => MaintainAsync(db=>db.RunInTransactionAsync(read));
 
     public async Task MaintainAsync(Func<SQLiteAsyncConnection,Task> action)
@@ -49,6 +64,7 @@ public sealed class MobileDb
             await _db!.RunInTransactionAsync(apply);
         }
         finally{_gate.Release();}
+        NotifyCommitted();
     }
 
     public async Task<SQLiteAsyncConnection> GetAsync()

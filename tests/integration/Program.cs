@@ -154,6 +154,7 @@ var wrapped=PdfLines.Wrap(document,line=>line.Length,40).ToArray();
 Assert(wrapped.All(l=>l.Length<=40) && string.Concat(wrapped).Replace(" ","")==document.Replace(" ",""),"PDF wrapping lost text");
 Console.WriteLine("PASS Arabic line wrapping");
 await ArchiveChecks.RunAsync();
+await DashboardChecks.RunAsync();
 await AccountingSafety.RunAsync();
 await RecoverySafety.RunAsync(snapshot);
 class TriggerName{public string Name{get;set;}="";}
