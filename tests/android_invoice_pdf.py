@@ -232,6 +232,10 @@ def fixture(ui):
     ui.tap("المزارع")
     ui.field("اسم المزرعة", FARM)
     ui.field("اسم المالك", "QA_OWNER_CI")
+    ui.tap("مع شريك")
+    ui.field("نسبة الشريك من صافي البيع ٪", "30")
+    ui.find("الشريك 30", exact=False)
+    ui.capture("ownership")
     ui.tap("حفظ")
     ui.find("تم الحفظ.")
     ui.tap("العملاء")
@@ -262,6 +266,8 @@ def fixture(ui):
     # events above intact so a lost digit cannot pass by retrying a field.
     ui.find("625.00", exact=False)
     ui.find("425.00", exact=False)
+    ui.find("399.00", exact=False)
+    ui.find("171.00", exact=False)
     ui.capture("invoice-totals")
     progress("[UI] Editor gross and unpaid totals matched before saving")
     ui.tap("حفظ واعتماد الفاتورة")
@@ -432,6 +438,9 @@ def verify_database(output):
         expenses = db.execute("SELECT Amount,Notes FROM InvoiceExpenses WHERE InvoiceId=? AND IsDeleted=0", (invoice["Id"],)).fetchall()
         assert len(expenses) == 1 and Decimal(str(expenses[0]["Amount"])) == 25
         assert expenses[0]["Notes"] == MIXED_REFERENCE, "The Android input did not persist the complete expense reference"
+        policy, = db.execute("SELECT * FROM FarmSettlementPolicies WHERE FarmId=?", (invoice["FarmId"],))
+        assert (policy["OwnerPercent"], policy["ShareOfPartnerPercent"]) == (70, 0)
+        progress("[OWNERSHIP] 30% direct partner share saved with farm, no additional split")
         journal = (Path(__file__).resolve().parents[1] / "mobile/Services/Ledger.cs").read_text().split('"""')[1]
         balances = defaultdict(int)
         for _, _, debit, credit, cents in db.execute(journal, (2**63 - 1,)):
@@ -469,13 +478,15 @@ def main():
         ui.tap("الرئيسية")
         ui.find("سجل الزكاة")
         ui.find("30.00", exact=False)
-        ui.find("إعداد التصفية")
+        ui.find("399.00", exact=False)
+        ui.find("171.00", exact=False)
+        ui.find("تفاصيل التقسيم")
         ui.capture("dashboard")
-        progress("[HOME] Pending zakat and unconfigured settlement prompt visible after sale")
+        progress("[HOME] Owner 399, partner 171 and pending zakat 30 visible after sale")
         ui.tap("المزيد")
         ui.tap("تحديث التطبيق")
         ui.find("الإصدار المثبّت")
-        ui.find("3.1.4", exact=False)
+        ui.find("3.1.5", exact=False)
         ui.find("التحقق من التحديثات")
         ui.capture("updates")
         progress("[UPDATES] In-app update controls and installed version verified")

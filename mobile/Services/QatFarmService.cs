@@ -78,31 +78,64 @@ public sealed class QatFarmService
         return activeOnly ? rows.Where(x => x.IsActive).ToList() : rows;
     }
 
-    public async Task SaveFarmAsync(Farm model)
+    public async Task<Dictionary<long,FarmSettlementPolicy>> GetFarmPoliciesAsync()
+    {
+        Dictionary<long,FarmSettlementPolicy> result = [];
+        await _db.ReadSnapshotAsync(db =>
+        {
+            RequireCurrentUser(db);
+            if (_session.CanRecordPayments)
+                result = db.Table<FarmSettlementPolicy>().ToList().ToDictionary(p=>p.FarmId);
+        });
+        return result;
+    }
+
+    public async Task<SaleBasis?> GetSaleBasisAsync(long farmId,long invoiceId,DateTime date)
+    {
+        if(farmId<=0 || !_session.CanRecordPayments || !ValidDate(date)) return null;
+        SaleBasis? basis=null;
+        await _db.ReadSnapshotAsync(db =>
+        {
+            RequireCurrentUser(db);
+            basis=SaleBasis.Read(db,farmId,invoiceId,date);
+        });
+        return basis;
+    }
+
+    public async Task SaveFarmAsync(Farm model, FarmSettlementPolicy? agreement=null)
     {
         if (string.IsNullOrWhiteSpace(model.Name)) throw new InvalidOperationException("اسم المزرعة مطلوب.");
+        long insertedId=0;
         await WriteAsync(db =>
         {
             if (model.Id == 0)
             {
-                model.Name = model.Name.Trim();
-                model.CreatedAt=DateTime.Now;
-                model.IsDeleted=false;
-                db.Insert(model);
-                db.Insert(Audit("إضافة", nameof(Farm), model.Id, null, model));
+                if(agreement is null || agreement.FarmId!=0) throw new InvalidOperationException("اختر ملكية المزرعة قبل الحفظ.");
+                // SQLite assigns an id before commit. Keep it off the editor until both inserts succeed.
+                var farm=new Farm { Name=model.Name.Trim(), OwnerName=model.OwnerName, Phone=model.Phone,
+                    Location=model.Location, Notes=model.Notes, IsActive=model.IsActive, CreatedAt=DateTime.Now };
+                db.Insert(farm);
+                db.Insert(Audit("إضافة", nameof(Farm), farm.Id, null, farm));
+                InsertPolicy(db,new FarmSettlementPolicy { FarmId=farm.Id, StartDate=agreement.StartDate,
+                    OwnerPercent=agreement.OwnerPercent, ShareOfPartnerPercent=agreement.ShareOfPartnerPercent,
+                    OpeningLoss=agreement.OpeningLoss });
+                insertedId=farm.Id;
             }
             else
             {
                 EnsureAdmin();
+                if(agreement!=null) throw new InvalidOperationException("لا يمكن تغيير الاتفاق من تعديل بيانات المزرعة.");
                 var old = db.Find<Farm>(model.Id) ?? throw new InvalidOperationException("المزرعة غير موجودة.");
                 if(old.IsDeleted) throw new InvalidOperationException("لا يمكن تعديل مزرعة محذوفة.");
                 model.IsDeleted=false;
                 model.CreatedAt = old.CreatedAt;
+                model.Name=model.Name.Trim();
                 model.UpdatedAt = DateTime.Now;
                 db.Update(model);
                 db.Insert(Audit("تعديل", nameof(Farm), model.Id, old, model));
             }
         });
+        if(insertedId>0){model.Id=insertedId;model.Name=model.Name.Trim();}
     }
 
     public async Task DeleteFarmAsync(long id)
@@ -478,7 +511,7 @@ public sealed class QatFarmService
         };
     }
 
-    public async Task<long> SaveInvoiceAsync(InvoiceEditorModel model)
+    public async Task<long> SaveInvoiceAsync(InvoiceEditorModel model, SaleBasis? expectedBasis=null)
     {
         if (model.ZakatPercent < 0m || model.ZakatPercent > 100m) throw new InvalidOperationException("نسبة الزكاة يجب أن تكون بين صفر ومائة.");
         if (model.FarmId <= 0) throw new InvalidOperationException("اختر المزرعة.");
@@ -522,6 +555,14 @@ public sealed class QatFarmService
             if(model.Id!=0) CheckEditable(db,invoice);
             if (model.Id != 0 && invoice.FarmId != model.FarmId)
                 throw new InvalidOperationException("لا يمكن نقل فاتورة محفوظة إلى مزرعة أخرى.");
+            var policy=db.Find<FarmSettlementPolicy>(model.FarmId);
+            if(policy is null && model.Id==0)
+                throw new InvalidOperationException("يلزم تحديد ملكية المزرعة من قسم المزارع قبل اعتماد بيع جديد.");
+            if(policy!=null && model.InvoiceDate.Date<policy.StartDate.Date &&
+               (model.Id==0 || invoice.InvoiceDate.Date>=policy.StartDate.Date))
+                throw new InvalidOperationException("تاريخ البيع يسبق بداية اتفاق المزرعة.");
+            if(expectedBasis!=null && expectedBasis!=SaleBasis.Read(db,model.FarmId,model.Id,model.InvoiceDate))
+                throw new InvalidOperationException("تغيّر رصيد الخسائر أو الاتفاق. راجع التقسيم المحدّث قبل الاعتماد.");
             var old = model.Id == 0 ? null : JsonSerializer.Serialize(invoice);
             var previousZakatAmount = invoice.ZakatAmount;
             invoice.FarmId = model.FarmId;
@@ -582,24 +623,37 @@ public sealed class QatFarmService
 
     public async Task<List<InvoiceListRow>> GetInvoicesAsync(long? farmId, int year)
     {
-        var db = await DbAsync();
         var from = new DateTime(year, 1, 1);
         var to = from.AddYears(1);
-        var rows = await db.Table<SalesInvoice>()
-            .Where(x => !x.IsDeleted && x.InvoiceDate >= from && x.InvoiceDate < to)
-            .OrderByDescending(x => x.InvoiceDate).ToListAsync();
-        if (farmId.HasValue && farmId > 0) rows = rows.Where(x => x.FarmId == farmId).ToList();
-
-        var farms = (await GetFarmsAsync()).ToDictionary(x => x.Id, x => x.Name);
-        var customers = (await GetCustomerLookupsAsync()).ToDictionary(x => x.Id, x => x.Name);
-        return rows.Select(x => new InvoiceListRow
+        List<InvoiceListRow> result=[];
+        await _db.ReadSnapshotAsync(db=>
         {
-            Invoice = x,
-            FarmName = farms.GetValueOrDefault(x.FarmId, "غير معروف"),
-            CustomerName = x.CustomerId.HasValue
-                ? customers.GetValueOrDefault(x.CustomerId.Value, x.BuyerName ?? "نقدي")
-                : x.BuyerName ?? "نقدي"
-        }).ToList();
+            RequireCurrentUser(db);
+            var query=db.Table<SalesInvoice>().Where(x=>!x.IsDeleted && x.InvoiceDate<to);
+            if(farmId is long id && id>0)query=query.Where(x=>x.FarmId==id);
+            var history=query.OrderByDescending(x=>x.InvoiceDate).ToList();
+            var farms=db.Table<Farm>().Where(f=>!f.IsDeleted).ToList().ToDictionary(f=>f.Id,f=>f.Name);
+            var customers=db.Table<Customer>().Where(x=>!x.IsDeleted && x.IsActive).ToList().ToDictionary(x=>x.Id,x=>x.Name);
+            Dictionary<long,SettlementLine> splits=[];
+            if(_session.CanRecordPayments)
+            {
+                foreach(var group in history.GroupBy(i=>i.FarmId))
+                {
+                    if(db.Find<FarmSettlementPolicy>(group.Key) is not { } policy)continue;
+                    var costs=db.Table<CultivationExpense>().Where(x=>x.FarmId==policy.FarmId && x.ExpenseDate<to).ToList();
+                    foreach(var line in FarmSettlement.Calculate(group,costs,policy))splits.Add(line.Invoice.Id,line);
+                }
+            }
+            result=history.Where(i=>i.InvoiceDate>=from).Select(x=>new InvoiceListRow
+            {
+                Invoice=x,
+                Split=splits.GetValueOrDefault(x.Id),
+                FarmName=farms.GetValueOrDefault(x.FarmId,"غير معروف"),
+                CustomerName=x.CustomerId.HasValue ? customers.GetValueOrDefault(x.CustomerId.Value,x.BuyerName??"نقدي")
+                    : x.BuyerName??"نقدي"
+            }).ToList();
+        });
+        return result;
     }
 
     public async Task CancelInvoiceAsync(long id)
@@ -854,23 +908,23 @@ public sealed class QatFarmService
         return result!;
     }
 
-    public async Task SaveSettlementPolicyAsync(FarmSettlementPolicy policy)
+    public Task SaveSettlementPolicyAsync(FarmSettlementPolicy policy) => WriteAsync(db=>InsertPolicy(db,policy));
+
+    private void InsertPolicy(SQLiteConnection db,FarmSettlementPolicy policy)
     {
-        if(!_session.CanRecordPayments) throw new InvalidOperationException("اعتماد اتفاق الشراكة متاح للمدير أو المحاسب.");
+        if(!_session.CanRecordPayments) throw new InvalidOperationException("اعتماد الملكية متاح للمدير أو المحاسب.");
+        static bool Rate(decimal p)=>p>=0 && p<=100 && p==decimal.Round(p,2);
         if(policy.FarmId<=0 || !ValidDate(policy.StartDate) || !ValidMoney(policy.OpeningLoss) ||
-           policy.OwnerPercent<0 || policy.OwnerPercent>100 || policy.ShareOfPartnerPercent<0 || policy.ShareOfPartnerPercent>100)
+           !Rate(policy.OwnerPercent) || !Rate(policy.ShareOfPartnerPercent))
             throw new InvalidOperationException("راجع تاريخ بداية التصفية ونسب الشراكة والخسارة الافتتاحية.");
-        await WriteAsync(db =>
-        {
-            if(db.Find<Farm>(policy.FarmId) is not {IsDeleted:false})
-                throw new InvalidOperationException("المزرعة غير موجودة.");
-            if(db.Find<FarmSettlementPolicy>(policy.FarmId) is not null)
-                throw new InvalidOperationException("اتفاق الشراكة معتمد مسبقًا ولا يمكن استبداله بعد احتساب الحقوق.");
-            policy.StartDate=policy.StartDate.Date;
-            db.Insert(policy);
-            GeneralJournal.Read(db,DateTime.MinValue,DateTime.MaxValue);
-            db.Insert(Audit("اعتماد اتفاق الشراكة",nameof(FarmSettlementPolicy),policy.FarmId,null,policy));
-        });
+        if(db.Find<Farm>(policy.FarmId) is not {IsDeleted:false})
+            throw new InvalidOperationException("المزرعة غير موجودة.");
+        if(db.Find<FarmSettlementPolicy>(policy.FarmId) is not null)
+            throw new InvalidOperationException("اتفاق الشراكة معتمد مسبقًا ولا يمكن استبداله بعد احتساب الحقوق.");
+        policy.StartDate=policy.StartDate.Date;
+        db.Insert(policy);
+        GeneralJournal.Read(db,DateTime.MinValue,DateTime.MaxValue);
+        db.Insert(Audit("اعتماد ملكية المزرعة",nameof(FarmSettlementPolicy),policy.FarmId,null,policy));
     }
 
     public async Task<long> SavePartnerMovementAsync(FarmPartnerMovement movement)

@@ -24,10 +24,10 @@ internal static class DashboardChecks
             var a=new Farm{Name="ألف"};
             var b=new Farm{Name="باء"};
             var c=new Farm{Name="جيم"};
-            foreach(var farm in new[]{a,b,c})await service.SaveFarmAsync(farm);
+            await service.SaveFarmAsync(c,FarmOwnership.Private(DateTime.Today));
             var day=DateTime.Today;
-            await service.SaveSettlementPolicyAsync(new(){FarmId=a.Id,StartDate=day.AddYears(-1),OwnerPercent=50,ShareOfPartnerPercent=50,OpeningLoss=200});
-            await service.SaveSettlementPolicyAsync(new(){FarmId=b.Id,StartDate=day,OwnerPercent=20,ShareOfPartnerPercent=25});
+            await service.SaveFarmAsync(a,new(){StartDate=day.AddYears(-1),OwnerPercent=50,ShareOfPartnerPercent=50,OpeningLoss=200});
+            await service.SaveFarmAsync(b,new(){StartDate=day,OwnerPercent=20,ShareOfPartnerPercent=25});
             await service.SaveCultivationExpenseAsync(new(){FarmId=a.Id,ExpenseDate=day,ExpenseTypeId=1,Amount=100});
             int notices=0;
             store.Committed+=()=>notices++;
@@ -46,8 +46,12 @@ internal static class DashboardChecks
             Check(first.PrivateRight==300 && first.HalfRight==150 && first.OwnerRight==450 &&
                 first.Recovered==300 && first.PartnerRight==150 && first.PendingZakat==50,"split after recovery");
             await Sale(b,100,0,day);
-            await Sale(b,300,0,day.AddDays(-1)); // pre-agreement
+            var historic=await Sale(b,300,0,day);
+            // Reproduce legacy records predating an agreement or missing one altogether.
+            var legacy=await store.GetAsync();
+            await legacy.ExecuteAsync("UPDATE SalesInvoices SET InvoiceDate=? WHERE Id=?",day.AddDays(-1),historic);
             await Sale(c,200,5,day); // zakat still applies without a settlement policy
+            await legacy.ExecuteAsync("DELETE FROM FarmSettlementPolicies WHERE FarmId=?",c.Id);
             var cancelled=await Sale(a,100,5,day);
             await service.CancelInvoiceAsync(cancelled);
             await service.SavePartnerMovementAsync(new(){FarmId=a.Id,Day=day,Kind="advance",Amount=50,

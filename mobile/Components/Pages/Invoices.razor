@@ -66,6 +66,12 @@
       <div><span>المدفوع</span><strong>@ArabicNumbers.Money(row.Invoice.AmountPaid)</strong></div>
       <div><span>المتبقي</span><strong>@ArabicNumbers.Money(row.Invoice.AmountDue)</strong></div>
      </div>
+     @if(Session.CanRecordPayments && row.Split is { } split)
+     {
+       <details><summary>حصص البيع · المالك @((split.PrivateRight+split.HalfRight).ToString("N2")) · الشريك @split.PartnerRight.ToString("N2")</summary>
+        <SaleShares Line="split" />
+       </details>
+     }
      <div class="invoice-register-actions">
       <button class="btn small" disabled="@busy" @onclick="() => PrintAsync(row.Invoice.Id)">طباعة التفاصيل PDF</button>
       @if(Session.IsAdmin && row.Invoice.Status!=InvoiceStatus.Cancelled)

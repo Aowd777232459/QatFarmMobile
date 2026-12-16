@@ -31,10 +31,10 @@ await login.RegisterOwnerAsync("مالك","owner@test.local","password123");
 Assert((await login.LoginAsync("owner@test.local","password123")).Success,"login");
 var farm=new Farm{Name="وادي"};
 var customer=new Customer{Name="سالم"};
-await service.SaveFarmAsync(farm);
+await service.SaveFarmAsync(farm,new(){StartDate=DateTime.Today.AddYears(-1),OpeningLoss=100,OwnerPercent=50,ShareOfPartnerPercent=50});
 await service.SaveCustomerAsync(customer);
 var day=DateTime.Today;
-await db.InsertAsync(new FarmSettlementPolicy{FarmId=farm.Id,StartDate=day.AddYears(-1),OpeningLoss=100,OwnerPercent=50,ShareOfPartnerPercent=50});
+
 await service.SaveCultivationExpenseAsync(new(){ExpenseDate=day.AddDays(-1),FarmId=farm.Id,ExpenseTypeId=1,Amount=50});
 var sale=new InvoiceEditorModel{FarmId=farm.Id,CustomerId=customer.Id,AmountPaid=200,PaymentMethod=PaymentMethod.Mixed,CashPortion=60,
     Items=[new(){QatTypeId=1,Quantity=2,UnitPrice=200},new(){QatTypeId=2,Quantity=1,UnitPrice=100}],
@@ -79,7 +79,7 @@ File.Copy(snapshot,bad);
 using(var broken=new SQLiteConnection(bad))broken.Execute("UPDATE SalesInvoiceItems SET TotalPrice=0");
 await Reject<InvalidDataException>(async()=>{using var file=File.OpenRead(bad);await store.ReplaceDatabaseAsync(file);});
 Assert((await service.GetInvoiceDetailsAsync(id)).Invoice.GrossAmount==500,"loss after invalid import");
-await service.SaveFarmAsync(new Farm{Name="مزرعة جديدة"});
+await service.SaveFarmAsync(new Farm{Name="مزرعة جديدة"},FarmOwnership.Private(day));
 using(var file=File.OpenRead(snapshot))await store.ReplaceDatabaseAsync(file);
 Assert(!login.IsAuthenticated,"restore retained the previous login session");
 Assert((await login.LoginAsync("owner@test.local","password123")).Success,"restored login");
@@ -120,8 +120,8 @@ Assert((await peerService.GetInvoicesAsync(farm.Id,day.Year)).Count==1 && (await
 await peerService.SaveCustomerAsync(new(){Name="من الجهاز الآخر"});
 await Sync(reverse:true);
 Assert((await service.GetCustomersAsync()).Count==2,"reverse sync");
-await peerService.SaveFarmAsync(new(){Name="قيد منفصل"});
-await service.SaveFarmAsync(new(){Name="مستقل"});
+await peerService.SaveFarmAsync(new(){Name="قيد منفصل"},FarmOwnership.Private(day));
+await service.SaveFarmAsync(new(){Name="مستقل"},FarmOwnership.Private(day));
 await Reject<InvalidDataException>(()=>Sync());
 Assert((await peerService.GetFarmsAsync()).Any(f=>f.Name=="قيد منفصل"),"conflict lost local edit");
 Console.WriteLine("PASS encrypted TCP exchange, wrong code, duplicate sync, reverse and conflict");
@@ -158,6 +158,7 @@ var wrapped=PdfLines.Wrap(document,line=>line.Length,40).ToArray();
 Assert(wrapped.All(l=>l.Length<=40) && string.Concat(wrapped).Replace(" ","")==document.Replace(" ",""),"PDF wrapping lost text");
 Console.WriteLine("PASS Arabic line wrapping");
 await ArchiveChecks.RunAsync();
+await FarmOwnershipChecks.RunAsync();
 await DashboardChecks.RunAsync();
 await UpdateChecks.RunAsync();
 await AccountingSafety.RunAsync();

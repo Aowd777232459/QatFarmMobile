@@ -87,11 +87,12 @@ internal static class AccountingSafety
 
             var farm=new Farm{Name="فحص المستحقات"};
             var customer=new Customer{Name="عميل الاختبار"};
-            await service.SaveFarmAsync(farm);
+
             await service.SaveCustomerAsync(customer);
             var start=DateTime.Today.AddDays(-10);
             var policy=new FarmSettlementPolicy{FarmId=farm.Id,StartDate=start,OpeningLoss=100,OwnerPercent=0,ShareOfPartnerPercent=0};
-            await service.SaveSettlementPolicyAsync(policy);
+            await service.SaveFarmAsync(farm,policy);
+            policy.FarmId=farm.Id;
             await RejectAsync(store,()=>service.SaveSettlementPolicyAsync(policy),"معتمد مسبقًا");
 
             await RejectAsync(store,()=>service.SaveCustomerAsync(new(){Name="خارج النطاق",OpeningBalance=decimal.MinValue}),"الرصيد وحد الائتمان");
@@ -130,8 +131,7 @@ internal static class AccountingSafety
             await RejectAsync(store,()=>service.SavePartnerMovementAsync(Movement(farm.Id,DateTime.Today,"payout",1,"AFTER-ADVANCE")),"يتجاوز رصيد الشريك");
 
             var openingFarm=new Farm{Name="افتتاح الشريك"};
-            await service.SaveFarmAsync(openingFarm);
-            await service.SaveSettlementPolicyAsync(new(){FarmId=openingFarm.Id,StartDate=start,OwnerPercent=50,ShareOfPartnerPercent=50});
+            await service.SaveFarmAsync(openingFarm,new(){StartDate=start,OwnerPercent=50,ShareOfPartnerPercent=50});
             await RejectAsync(store,()=>service.SavePartnerMovementAsync(Movement(openingFarm.Id,start.AddDays(1),"opening-credit",20,"OPENING-WRONG-DATE")),"مرة واحدة");
             await service.SavePartnerMovementAsync(Movement(openingFarm.Id,start,"opening-credit",20,"OPENING"));
             await RejectAsync(store,()=>service.SavePartnerMovementAsync(Movement(openingFarm.Id,start,"opening-debt",10,"SECOND-OPENING")),"مرة واحدة");
@@ -140,8 +140,7 @@ internal static class AccountingSafety
             var historicalYear=DateTime.Today.Year-2;
             var historicalStart=new DateTime(historicalYear,1,1);
             var annualFarm=new Farm{Name="فحص التقرير السنوي"};
-            await service.SaveFarmAsync(annualFarm);
-            await service.SaveSettlementPolicyAsync(new(){FarmId=annualFarm.Id,StartDate=historicalStart,OpeningLoss=100,OwnerPercent=50,ShareOfPartnerPercent=50});
+            await service.SaveFarmAsync(annualFarm,new(){StartDate=historicalStart,OpeningLoss=100,OwnerPercent=50,ShareOfPartnerPercent=50});
             await service.SaveCultivationExpenseAsync(new(){FarmId=annualFarm.Id,ExpenseTypeId=1,ExpenseDate=historicalStart,Amount=200});
             var annualInvoice=Invoice(annualFarm.Id,customer.Id,historicalStart.AddDays(1),1000,700);
             annualInvoice.ZakatPercent=5;

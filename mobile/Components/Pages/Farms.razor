@@ -4,6 +4,8 @@
 @inject NavigationManager Nav
 
 <div class="page-head"><h1>@Theme.Title("Farms")</h1></div>
+@if(Session.CanRecordPayments)
+{
 <div class="panel">
  <h2>@(model.Id == 0 ? "إضافة مزرعة" : "تعديل المزرعة")</h2>
  <EditForm Model="model" OnValidSubmit="SaveAsync">
@@ -14,23 +16,48 @@
    <div><label>الموقع</label><InputText class="form-control" @bind-Value="model.Location" /></div>
   </div>
   <label>ملاحظات</label><InputTextArea class="form-control" @bind-Value="model.Notes" />
-  <div class="actions"><button class="btn primary" type="submit">حفظ</button><button class="btn ghost" type="button" @onclick="Reset">جديد</button></div>
+  @if(model.Id==0)
+  {
+   <FarmOwnershipForm @ref="ownership" @key="model" Busy="busy" />
+  }
+  else if(policies.TryGetValue(model.Id,out var current)){<p class="farm-share-summary">@current.Summary()</p>}
+  <div class="actions"><button class="btn primary" type="submit" disabled="@busy">حفظ</button><button class="btn ghost" type="button" disabled="@busy" @onclick="Reset">جديد</button></div>
  </EditForm>
  @if (!string.IsNullOrWhiteSpace(message)) { <div class="alert @(ok ? "success" : "danger")">@message</div> }
 </div>
+}
+else {<p>يضيف المدير أو المحاسب المزرعة ويعتمد نسب توزيعها.</p>}
 <div class="card-list">
 @foreach (var farm in farms)
 {
  <div class="data-card farm-card">
   <div class="grow"><strong>@farm.Name</strong><small>@farm.Location — @farm.Phone</small></div>
+  @if(Session.CanRecordPayments)
+  {
+   @if(policies.TryGetValue(farm.Id,out var agreed))
+   {
+    <div class="farm-share-summary">@agreed.Summary()<small>من @agreed.StartDate.ToString("yyyy/MM/dd")</small></div>
+   }
+   else if(settingFarm==farm.Id)
+   {
+    <p>يُطبّق الاتفاق على الفواتير من تاريخ البدء، بما فيها الفواتير المسجّلة سابقًا ضمن تلك الفترة.</p>
+    <FarmOwnershipForm @ref="legacyOwnership" @key="farm.Id" Busy="busy" />
+    <div class="actions">
+     <button class="btn primary" disabled="@busy" @onclick="()=>Approve(farm.Id)">اعتماد الملكية</button>
+     <button class="btn ghost" disabled="@busy" @onclick="()=>settingFarm=0">إلغاء</button>
+    </div>
+    @if(!string.IsNullOrEmpty(legacyError)){<p class="alert danger">@legacyError</p>}
+   }
+   else {<button class="btn" disabled="@busy" @onclick='()=>{settingFarm=farm.Id;legacyError=null;}'>تحديد الملكية</button>}
+  }
   <div class="actions">
     <button class="btn small" @onclick='() => Nav.NavigateTo($"/invoices?farm={farm.Id}")'>فواتير المزرعة</button>
-    @if(farm.IsActive){<button class="btn small primary" @onclick='() => Nav.NavigateTo($"/invoice/new?farm={farm.Id}")'>فاتورة جديدة</button>}
+    @if(farm.IsActive && (!Session.CanRecordPayments || policies.ContainsKey(farm.Id))){<button class="btn small primary" @onclick='() => Nav.NavigateTo($"/invoice/new?farm={farm.Id}")'>فاتورة جديدة</button>}
     <button class="btn small" @onclick='() => Nav.NavigateTo($"/reports?farm={farm.Id}")'>تقارير المزرعة</button>
   </div>
   @if (Session.IsAdmin)
   {
-   <div class="actions">
+  <div class="actions">
     <button class="btn small" @onclick="() => Edit(farm)">تعديل</button>
     <button class="btn small danger" @onclick="() => DeleteAsync(farm.Id)">حذف</button>
    </div>
@@ -42,15 +69,38 @@
  private List<Farm> farms = [];
  private Farm model = new();
  private string? message;
- private bool ok;
+ private bool ok,busy;
+ private FarmOwnershipForm? ownership,legacyOwnership;
+ private long settingFarm;
+ private string? legacyError;
+ private Dictionary<long,FarmSettlementPolicy> policies=[];
  protected override async Task OnInitializedAsync() => await LoadAsync();
- private async Task LoadAsync() => farms = await Service.GetFarmsAsync();
+ private async Task LoadAsync()
+ {
+    farms=await Service.GetFarmsAsync();
+    policies=await Service.GetFarmPoliciesAsync();
+ }
+ private async Task Approve(long id)
+ {
+   if(busy || settingFarm!=id || legacyOwnership is null)return;
+   busy=true;legacyError=null;
+   try{await Service.SaveSettlementPolicyAsync(legacyOwnership.Read(id));settingFarm=0;await LoadAsync();}
+   catch(Exception ex){legacyError=ex.Message;}
+   finally{busy=false;}
+ }
  private async Task SaveAsync()
  {
-  try { await Service.SaveFarmAsync(model); ok=true; message="تم الحفظ."; Reset(); await LoadAsync(); }
+  if(busy)return;
+  busy=true;
+  try {
+    var agreement=model.Id==0?ownership?.Read():null;
+    await Service.SaveFarmAsync(model,agreement);
+    Reset();ok=true;message="تم الحفظ.";await LoadAsync();
+  }
   catch(Exception ex){ok=false;message=ex.Message;}
+  finally{busy=false;}
  }
- private void Edit(Farm x) => model = new Farm { Id=x.Id,Name=x.Name,OwnerName=x.OwnerName,Phone=x.Phone,Location=x.Location,Notes=x.Notes,IsActive=x.IsActive,CreatedAt=x.CreatedAt };
- private void Reset() => model = new Farm();
+ private void Edit(Farm x) {message=null;model = new Farm { Id=x.Id,Name=x.Name,OwnerName=x.OwnerName,Phone=x.Phone,Location=x.Location,Notes=x.Notes,IsActive=x.IsActive,CreatedAt=x.CreatedAt };}
+ private void Reset(){model=new Farm();message=null;}
  private async Task DeleteAsync(long id){try{await Service.DeleteFarmAsync(id);await LoadAsync();}catch(Exception ex){ok=false;message=ex.Message;}}
 }

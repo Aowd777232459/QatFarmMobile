@@ -48,6 +48,7 @@ public sealed class InvoiceExpenseInput
 
 public sealed class InvoiceListRow
 {
+    public QatFarm.Mobile.Services.SettlementLine? Split {get; init;}
     public SalesInvoice Invoice { get; set; } = new();
     public string FarmName { get; set; } = string.Empty;
     public string CustomerName { get; set; } = string.Empty;

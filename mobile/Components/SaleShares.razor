@@ -1,0 +1,16 @@
+<div class="sale-shares">
+ <strong>تقسيم عائد الفاتورة</strong>
+ @foreach(var row in Values){
+  <div>
+   <span>@row.Label</span><bdi dir="ltr">@row.Amount.ToString("N2",CultureInfo.InvariantCulture) ر.ي</bdi>
+   <small>@ArabicNumbers.MoneyWords(row.Amount)</small>
+  </div>
+ }
+ @if(Line.Closing>0){<small>خسائر مرحّلة · @ArabicNumbers.Money(Line.Closing)</small>}
+</div>
+@code {
+ [Parameter,EditorRequired] public SettlementLine Line {get;set;}=null!;
+ private (string Label,decimal Amount)[] Values=>[
+  ("خسائر مستردّة",Line.Recovery),("المتاح للتوزيع",Line.Distributable),
+  ("حصة المالك",Line.PrivateRight+Line.HalfRight),("حصة الشريك",Line.PartnerRight)];
+}

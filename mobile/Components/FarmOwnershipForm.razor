@@ -1,0 +1,70 @@
+<fieldset class="farm-ownership" disabled="@Busy">
+ <legend>ملكية المزرعة</legend>
+ <div class="farm-choice" role="group" aria-label="اختر نوع الملكية">
+  <button type="button" class="btn @(mode==1?"primary":"")" aria-pressed="@(mode==1?"true":"false")" @onclick="()=>mode=1">ملك خاص</button>
+  <button type="button" class="btn @(mode==2?"primary":"")" aria-pressed="@(mode==2?"true":"false")" @onclick="()=>mode=2">مع شريك</button>
+ </div>
+ @if(mode==0){<small>اختر نوع الملكية لتحديد توزيع المبيعات.</small>}
+ @if(mode==2)
+ {
+  @if(!advanced)
+  {
+   <label>نسبة الشريك من صافي البيع ٪</label>
+   <input type="text" inputmode="decimal" class="form-control partner-rate" aria-label="نسبة الشريك من صافي البيع ٪" dir="ltr" placeholder="30" @bind="partner" @bind:event="oninput" />
+   @if(!string.IsNullOrWhiteSpace(partner) && !ValidPartner){<small class="pro-negative">أدخل نسبة أكبر من صفر وأقل من 100 بمنزلتين عشريتين كحد أقصى.</small>}
+   <small>تسري النسب نفسها على تكاليف التحسينات الرأسمالية.</small>
+  }
+  <label class="owner-advanced"><input type="checkbox" @bind="advanced" /> اتفاق ملكية ومناصفة</label>
+  @if(advanced)
+  {
+   <label>ملكيتي الخاصة ٪<input class="form-control" type="text" inputmode="decimal" dir="ltr" @bind="own" @bind:event="oninput" /></label>
+   <label>حقي من حصة الشريك ٪<input class="form-control" type="text" inputmode="decimal" dir="ltr" @bind="extra" @bind:event="oninput" /></label>
+   <small>للمناصفة أدخل 50 في الحقل الثاني. تُحسب التحسينات على الملكية الأصلية.</small>
+  }
+ }
+ @if(mode!=0)
+ {
+  @if(Rates is { } rates)
+  {
+   <div class="farm-share-summary" role="status">@rates.Summary()</div>
+  }
+  <small>يُقسّم صافي كل بيع بعد المصروفات والزكاة واسترداد خسائر التربية.</small>
+  <div class="form-grid">
+   <label>بداية الاتفاق<input type="date" class="form-control" @bind="start" max="@DateTime.Today.ToString("yyyy-MM-dd")" /></label>
+   <label>خسائر سابقة لم تُسترد<input class="form-control" type="text" inputmode="decimal" dir="ltr" @bind="opening" @bind:event="oninput" /></label>
+  </div>
+  @if(FarmSettlement.TryReadAmount(opening,out var loss) && loss>0){<small>@ArabicNumbers.Money(loss)</small>}
+  <small>أدخل فقط الخسائر السابقة لتاريخ البداية. راجع النسب قبل الحفظ، فالاتفاق يثبت بعد اعتماده.</small>
+ }
+</fieldset>
+@code {
+ [Parameter] public bool Busy {get;set;}
+ private int mode;
+ private bool advanced;
+ private string partner="", own="50", extra="50", opening="0";
+ private DateTime? start=DateTime.Today;
+ private bool ValidPartner=>FarmSettlement.TryReadAmount(partner,out var rate) && rate is >0 and <100;
+ private FarmSettlementPolicy? Rates
+ {
+  get
+  {
+   var date=start??DateTime.Today;
+   if(mode==1)return FarmOwnership.Private(date);
+   if(mode!=2)return null;
+   if(!advanced)return ValidPartner?FarmOwnership.Shared(date,FarmSettlement.ReadAmountOrInvalid(partner)):null;
+   if(!FarmSettlement.TryReadAmount(own,out var owner) || owner>=100 ||
+      !FarmSettlement.TryReadAmount(extra,out var right) || right>=100)return null;
+   return new(){OwnerPercent=owner,ShareOfPartnerPercent=right,StartDate=date};
+  }
+ }
+ public FarmSettlementPolicy Read(long farmId=0)
+ {
+    if(mode==0)throw new InvalidOperationException("اختر ملكًا خاصًا أو مزرعة مع شريك.");
+    if(start is null || start.Value.Date>DateTime.Today)throw new InvalidOperationException("راجع تاريخ بداية الاتفاق.");
+    var policy=Rates??throw new InvalidOperationException("راجع نسب الشراكة. يجب أن يبقى للشريك نصيب من البيع.");
+    if(!FarmSettlement.TryReadAmount(opening,out var loss))throw new InvalidOperationException("أدخل خسائر سابقة صحيحة، أو صفرًا عند عدم وجودها.");
+    policy.OpeningLoss=loss;
+    policy.FarmId=farmId;
+    return policy;
+ }
+}

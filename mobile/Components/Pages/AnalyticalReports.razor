@@ -30,6 +30,7 @@ else
         }
         @if(policy is not null)
         {
+            <div class="farm-share-summary">@policy.Summary()</div>
             <p>بداية التصفية @policy.StartDate.ToString("yyyy/MM/dd") · الملكية الخاصة @policy.OwnerPercent% · المناصفة من حصة الشريك @policy.ShareOfPartnerPercent%</p>
             <p>الرصيد الافتتاحي للخسائر: @M(policy.OpeningLoss)</p>
             <details>

@@ -64,16 +64,22 @@ public static class FarmSettlement
         {
             while(pending.Count>0 && pending.Peek().ExpenseDate.Date<=i.InvoiceDate.Date)
                 balance=Money(balance+Math.Max(0,pending.Dequeue().Amount));
-            var opening=balance;
-            var current=Money(i.GrossAmount-i.TotalExpenses-i.ZakatAmount);
-            var recovery=Math.Min(balance,Math.Max(0,current));
-            balance=Money(balance-recovery+Math.Max(0,-current));
-            var distributable=Money(Math.Max(0,current-recovery));
-            var own=Money(distributable*policy.OwnerPercent/100);
-            var share=Money((distributable-own)*policy.ShareOfPartnerPercent/100);
-            result.Add(new(i,opening,recovery,balance,distributable,own,share,distributable-own-share));
+            var line=Allocate(i,balance,policy);
+            balance=line.Closing;
+            result.Add(line);
         }
         return result;
+    }
+
+    internal static SettlementLine Allocate(SalesInvoice i, decimal opening, FarmSettlementPolicy policy)
+    {
+        var current=Money(i.GrossAmount-i.TotalExpenses-i.ZakatAmount);
+        var recovery=Math.Min(opening,Math.Max(0,current));
+        var balance=Money(opening-recovery+Math.Max(0,-current));
+        var distributable=Money(Math.Max(0,current-recovery));
+        var own=Money(distributable*policy.OwnerPercent/100);
+        var share=Money((distributable-own)*policy.ShareOfPartnerPercent/100);
+        return new(i,opening,recovery,balance,distributable,own,share,distributable-own-share);
     }
 
     // One converter is shared by invoices, settlement reports and the ledger.
