@@ -11,3 +11,4 @@ __pycache__/
 *.pfx
 channel.key
 *.apk.enc
+*.awad

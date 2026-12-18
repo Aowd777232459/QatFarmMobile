@@ -7,12 +7,18 @@ import os
 import struct
 import subprocess
 import sys
+import zipfile
 
 parser = ArgumentParser(description=__doc__)
 parser.add_argument("apk", type=Path)
 parser.add_argument("destination", type=Path)
 parser.add_argument("--channel-key", type=Path, required=True)
 args = parser.parse_args()
+# A personalized APK is for direct delivery only. Release updates must never
+# contain offline financial records, even when the update channel is encrypted.
+with zipfile.ZipFile(args.apk) as archive:
+    if any(n.lower().endswith((".awad", ".db3")) for n in archive.namelist()):
+        raise SystemExit("Private records detected. Refusing to publish this APK.")
 root = Path(__file__).resolve().parents[1]
 subprocess.run([sys.executable, root / "tests/verify_release.py", args.apk], check=True)
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM

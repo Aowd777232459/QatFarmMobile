@@ -46,7 +46,7 @@ jobs:
         run: |
           dotnet publish mobile -c Release -r android-arm64
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging mobile/bin/Release/net10.0-android36.0/android-arm64/com.awadsoft.farms.apk > plus-identity.txt
-          grep -F "name='com.awadsoft.farms' versionCode='316' versionName='3.1.5'" plus-identity.txt
+          grep -F "name='com.awadsoft.farms' versionCode='317' versionName='3.1.6'" plus-identity.txt
           grep -F "application-label-ar:'عواد سوفت بلس — Awad Soft'" plus-identity.txt
           grep -F "native-code: 'arm64-v8a'" plus-identity.txt
       - name: Sign and verify the release on manual dispatch
@@ -65,14 +65,14 @@ jobs:
             exit 1
           fi
           printf '%s' "$AWAD_KEYSTORE" | base64 -d > "$key"
-          apk="AwadSoft-3.1.5-arm64.apk"
+          apk="AwadSoft-3.1.6-arm64.apk"
           "$tools/zipalign" -f -P 16 4 mobile/bin/Release/net10.0-android36.0/android-arm64/com.awadsoft.farms.apk "$aligned"
           "$tools/apksigner" sign --debuggable-apk-permitted false --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks "$key" --ks-key-alias awadplus --ks-pass env:AWAD_PASSWORD --key-pass env:AWAD_PASSWORD --out "$apk" "$aligned"
           "$tools/apksigner" verify --print-certs "$apk" > cert.txt
           grep -i '173d628ac1f0ee91c906957aec19eaf7245edbe36bcf547bc5a5c04d53cfcaef' cert.txt
           "$tools/zipalign" -c -P 16 4 "$apk"
           "$tools/aapt" dump badging "$apk" > manifest.txt
-          grep -F "name='com.awadsoft.farms' versionCode='316'" manifest.txt
+          grep -F "name='com.awadsoft.farms' versionCode='317'" manifest.txt
           grep -F "native-code: 'arm64-v8a'" manifest.txt
           python3 tests/verify_release.py "$apk"
           sha256sum "$apk" > "$apk.sha256"
@@ -99,12 +99,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: AwadSoft-3.1.5-android-verification
+          name: AwadSoft-3.1.6-android-verification
           path: verified/android/
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && inputs.sign_release
         with:
-          name: AwadSoft-3.1.5-arm64
+          name: AwadSoft-3.1.6-arm64
           path: AwadSoft-*.apk*
           if-no-files-found: error

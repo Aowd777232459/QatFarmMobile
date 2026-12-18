@@ -486,7 +486,7 @@ def main():
         ui.tap("المزيد")
         ui.tap("تحديث التطبيق")
         ui.find("الإصدار المثبّت")
-        ui.find("3.1.5", exact=False)
+        ui.find("3.1.6", exact=False)
         ui.find("التحقق من التحديثات")
         ui.capture("updates")
         progress("[UPDATES] In-app update controls and installed version verified")

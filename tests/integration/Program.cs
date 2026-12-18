@@ -159,6 +159,7 @@ Assert(wrapped.All(l=>l.Length<=40) && string.Concat(wrapped).Replace(" ","")==d
 Console.WriteLine("PASS Arabic line wrapping");
 await ArchiveChecks.RunAsync();
 await FarmOwnershipChecks.RunAsync();
+await RecordTransferChecks.RunAsync();
 await DashboardChecks.RunAsync();
 await UpdateChecks.RunAsync();
 await AccountingSafety.RunAsync();

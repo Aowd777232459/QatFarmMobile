@@ -1,0 +1,139 @@
+@using Microsoft.Maui.Storage
+@inject AppSession Session
+@inject QatFarm.Mobile.Data.MobileDb Database
+@inject QatFarmService Service
+@inject BackupService Backup
+
+@if(Session.IsAdmin && (!OnHome || visible))
+{
+ <section class="panel transfer-records">
+  <h2>جلب الفواتير والتربية</h2>
+  @if(busy)
+  {
+   <p role="status">@progress</p>
+  }
+  else
+  {
+   @if(!string.IsNullOrEmpty(message))
+   {
+    <div role="status" class="alert @(failed?"danger":"success")">@message</div>
+   }
+   @if(done)
+   {
+    <p>احتُفظ بالحسابات والدفعات القائمة. راجع سجل المزرعة قبل التصفية.</p>
+    <div class="actions"><a href="/farms" class="btn primary">المزارع والملكية</a><a class="btn" href="/reports">التقارير السنوية</a></div>
+   }
+   else if(records is not null)
+   {
+    <div class="setting-row"><strong>@records.FarmName</strong><bdi>@records.Year</bdi></div>
+    <small>إجمالي مبيعات التقرير @ArabicNumbers.Money(records.Gross) · مصروفات التربية @ArabicNumbers.Money(records.Cultivation)</small>
+    <div class="setting-row"><span>ربح التقرير</span><strong>@ArabicNumbers.Money(records.Profit)</strong></div>
+    @if(farms.Count>0)
+    {
+     <label>المزرعة المطابقة
+      <select class="form-control" @bind="choice" @bind:after="Review">
+       <option value="-1">اختر المزرعة</option>
+       @if(!matched){<option value="0">إضافة @records.FarmName كمزرعة جديدة</option>}
+       @foreach(var f in farms){<option value="@f.Id">@f.Name · رقم @f.Id</option>}
+      </select>
+     </label>
+    }
+    @if(plan is not null)
+    {
+     <div class="setting-row"><span>فواتير جديدة</span><strong>@plan.NewSales من @records.Sales</strong></div>
+     <div class="setting-row"><span>سندات تربية جديدة</span><strong>@plan.NewCosts من @records.Costs</strong></div>
+     <div class="setting-row"><span>ديون مضافة</span><strong>@ArabicNumbers.Money(plan.AddedDebt)</strong></div>
+     <p>@plan.Agreement</p>
+     <small>ستُحفظ نقطة استعادة في الإعدادات والنسخ. تأكّد من أن المصروفات الجديدة غير مدخلة ضمن الرصيد الافتتاحي.</small>
+     <button class="btn primary full" @onclick="Confirm">جلب السجلات الناقصة</button>
+    }
+    else if(failed){<button class="btn" @onclick="Review">إعادة الفحص</button>}
+   }
+   @if(!OnHome)
+   {
+    <p>اختر ملف نقل موقّعًا بامتداد <bdi>.awad</bdi> من جهازك. يفحص التطبيق السجلات محليًا ويضيف الناقص فقط بعد موافقتك.</p>
+    <button class="btn full" @onclick="Pick">اختيار ملف النقل</button>
+   }
+   else
+   {
+    <button class="btn ghost" @onclick="Dismiss">إغلاق</button>
+   }
+  }
+ </section>
+}
+@code{
+ [Parameter] public bool OnHome{get;set;}
+ private RecordTransfer? records;
+ private RecordTransfer.Plan? plan;
+ private List<Farm> farms=[];
+ private long choice=-1;
+ private string message="",progress="جارٍ فحص السجلات…";
+ private bool done,busy,failed,visible,matched;
+ private string Marker=>"awad.records."+records!.Digest;
+ protected override Task OnInitializedAsync()=>Load(true);
+ private Task Pick()=>Load(false);
+ private Task Load(bool bundled)=>Run(async()=>{
+    var next=await Backup.GetRecordsAsync(Session,bundled);
+    if(next==null)return;
+    records=next;
+    if(OnHome&&Preferences.Default.Get(Marker,false))return;
+    done=false;visible=true;choice=-1;plan=null;
+    farms=await Service.GetFarmsAsync(true);
+    var same=farms.Where(f=>records.MatchesFarm(f.Name)).ToList();
+    matched=same.Count>0;
+    if(matched)farms=same;
+    if(farms.Count==0)choice=0;
+    else if(same.Count==1)choice=same[0].Id;
+    if(choice>=0)await Preview();
+    if(OnHome&&plan is {Automatic:true,Complete:false}&&!done)
+    {
+        // Never auto-replay when the manager restores the pre-import snapshot.
+        Preferences.Default.Set(Marker,true);
+        await Apply();
+    }
+ });
+ private Task Review()=>Run(Preview);
+ private async Task Preview()
+ {
+    plan=null;
+    if(records==null||choice<0)return;
+    plan=await records.PreviewAsync(Database,Session,choice);
+    if(plan.Complete)
+    {
+        done=true;message="جميع فواتير التقرير وسنداته موجودة بالفعل. لم يُضف أي سجل.";
+        Preferences.Default.Set(Marker,true);
+    }
+ }
+ private Task Confirm()=>Run(Apply);
+ private async Task Apply()
+ {
+    if(records==null||plan==null||plan.Complete)return;
+    progress="جارٍ حفظ نسخة الأمان ثم مطابقة القيود…";
+    await InvokeAsync(StateHasChanged);
+    await records.ApplyAsync(Database,Session,plan);
+    done=true;
+    message=$"تم جلب سجلات {records.FarmName} لعام {records.Year}. الفواتير المضافة {plan.NewSales} وسندات التربية المضافة {plan.NewCosts}. حُفظت نقطة استعادة قبل الجلب.";
+    Preferences.Default.Set(Marker,true);
+ }
+ private void Dismiss()
+ {
+    if(records!=null)Preferences.Default.Set(Marker,true);
+    visible=false;
+ }
+ private async Task Run(Func<Task> action)
+ {
+    if(busy||!Session.IsAdmin)return;
+    busy=true;failed=false;message="";progress="جارٍ فحص السجلات…";
+    try{await action();}
+    catch(Exception ex)
+    {
+        plan=null;visible=true;failed=true;
+        message=ex switch{
+            InvalidDataException or InvalidOperationException=>ex.Message,
+            UnauthorizedAccessException=>"أعد تسجيل الدخول بحساب المدير.",
+            _=>"تعذّر إتمام الجلب. تحقّق من ملف النقل والمساحة المتاحة ثم أعد الفحص من «المزيد»."
+        };
+    }
+    finally{busy=false;}
+ }
+}

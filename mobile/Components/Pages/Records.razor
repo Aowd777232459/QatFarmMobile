@@ -1,0 +1,9 @@
+@page "/records"
+@inject AppSession Session
+<h1>@Theme.Title("Records")</h1>
+@if(Session.IsAdmin)
+{
+ <RecordImport />
+ <small>تُحفظ نقطة «قبل جلب السجلات» في «الإعدادات والنسخ» قبل إضافة أي بيانات. استعادتها تعيد جميع الحسابات إلى وقت الجلب.</small>
+}
+else{<p>جلب السجلات متاح للمدير فقط.</p>}

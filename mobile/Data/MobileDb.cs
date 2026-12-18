@@ -67,6 +67,22 @@ public sealed class MobileDb
         NotifyCommitted();
     }
 
+    internal async Task ImportRecordsAsync(AppSession session,Action<SQLiteConnection> apply)
+    {
+        await MaintainAsync(async db=>
+        {
+            await db.RunInTransactionAsync(session.RequireAdministrator);
+            await SavePrivateAsync(db,"records");
+            await db.RunInTransactionAsync(c=>
+            {
+                session.RequireAdministrator(c);
+                apply(c);
+                Integrity.Financial(c);
+            });
+        });
+        NotifyCommitted();
+    }
+
     public async Task<SQLiteAsyncConnection> GetAsync()
     {
         await InitializeAsync();

@@ -45,7 +45,7 @@
 </div>
 @code {
  private string snapshot="";
- private static string Reason(string path)=>Path.GetFileName(path).Split('-')[0] switch{"sync"=>"قبل المزامنة","restore"=>"قبل الاستعادة","upgrade"=>"قبل التحديث",_=>"تلقائية"};
+ private static string Reason(string path)=>Path.GetFileName(path).Split('-')[0] switch{"records"=>"قبل جلب السجلات","sync"=>"قبل المزامنة","restore"=>"قبل الاستعادة","upgrade"=>"قبل التحديث",_=>"تلقائية"};
  private async Task Check(){
   if(!Session.IsAdmin||busy)return;busy=true;
   try{await Database.CheckAsync();ok=true;message="اجتازت قاعدة البيانات والفواتير والأستاذ وجاري الشريك فحوص المطابقة.";}

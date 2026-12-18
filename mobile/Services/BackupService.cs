@@ -39,6 +39,22 @@ public sealed class BackupService
         return await LocalArchive.ImportLegacyAsync(_db,session,documents);
     }
 
+    private const string RecordsAsset="awad/records.awad";
+    public async Task<RecordTransfer?> GetRecordsAsync(AppSession session,bool bundled)
+    {
+        if(!session.IsAdmin)throw new UnauthorizedAccessException();
+        if(bundled)
+        {
+            if(!await FileSystem.Current.AppPackageFileExistsAsync(RecordsAsset))return null;
+            await using var source=await FileSystem.Current.OpenAppPackageFileAsync(RecordsAsset);
+            return await RecordTransfer.ReadAsync(source);
+        }
+        var item=await FilePicker.Default.PickAsync(new PickOptions{PickerTitle="اختر ملف السجلات بامتداد awad"});
+        if(item==null)return null;
+        await using var stream=await item.OpenReadAsync();
+        return await RecordTransfer.ReadAsync(stream);
+    }
+
     public async Task ShareBackupAsync()
     {
         var path=await CreateBackupAsync();
@@ -58,6 +74,7 @@ public sealed class BackupService
     public IReadOnlyList<RecoveryBackup> RecoverySnapshots()=>_db.Snapshots().Select(path=>new RecoveryBackup(
         path,Path.GetFileName(path).Split('-')[0] switch
         {
+            "records"=>"قبل جلب السجلات",
             "sync"=>"قبل المزامنة",
             "restore"=>"قبل الاستعادة",
             "upgrade"=>"قبل التحديث",

@@ -8,6 +8,8 @@
  <h1>@Theme.Title("Home")</h1>
 </div>
 
+@if(Session.IsAdmin){<RecordImport OnHome="true" />}
+
 @if (!string.IsNullOrWhiteSpace(error))
 {
  <div class="alert danger">@error</div>

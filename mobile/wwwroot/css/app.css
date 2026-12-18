@@ -178,3 +178,8 @@ h1:focus{outline:none}
 .sale-shares>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;padding:9px 0;border-top:1px solid #45484b;color:#fff}
 .sale-shares bdi{color:#f1cc82;font-weight:700;overflow-wrap:anywhere}
 .awad .sale-shares small,.awad .farm-share-summary small{width:100%;color:#e3e5e7;font-size:.86em;font-weight:400}
+
+.transfer-records {border-inline-start:4px solid var(--gold,#c6a152); overflow-wrap:anywhere}
+.transfer-records .setting-row {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.35rem}
+.transfer-records :is(p,small){display:block;line-height:1.8;margin:.5rem 0}
+.transfer-records .btn {margin-block:.35rem;min-height:44px}

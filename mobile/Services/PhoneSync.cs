@@ -29,6 +29,7 @@ public static class PhoneSync
     private sealed record Export(int Version,JsonElement[][] Rows,string[] History);
     public readonly record struct ReceiveResult(bool ConfirmationSent);
     private static string Hash(JsonElement[][] tables)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(tables,Options)));
+    internal static string FinancialState(SQLiteConnection db)=>Hash(Read(db));
     private static JsonElement[][] Read(SQLiteConnection db)=>Tables.Select(type=>{
         var map=db.GetMapping(type);
         var records=db.Query(map,$"SELECT * FROM [{map.TableName}] ORDER BY [{map.PK!.Name}]");
