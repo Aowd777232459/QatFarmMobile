@@ -1,8 +1,8 @@
 {
-  "build": 316,
-  "version": "3.1.5",
+  "build": 317,
+  "version": "3.1.6",
   "package": "com.awadsoft.farms",
-  "bytes": 39964948,
-  "sha256": "ef0efb59dbfb2f30f9998f457cafa1666aa31e59c85be3ca8cf370aae9a3ab22",
+  "bytes": 38804263,
+  "sha256": "16f37b54b7409b67cff7bbebe4f57ecc23c62ded7e6e58e0a064b894911757a8",
   "format": "gcm-1"
 }
